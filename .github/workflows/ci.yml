@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  companion-and-scripts:
+    name: Companion Tests & Script Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
+
+      - name: Install ARMv7 cross-linker and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            file \
+            gcc-arm-linux-gnueabihf \
+            libc6-armhf-cross \
+            libc6-dev-armhf-cross \
+            libgcc-s1-armhf-cross \
+            qemu-user
+
+      - name: Install Rust 1.99.0 toolchain
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal \
+            --target armv7-unknown-linux-gnueabihf \
+            -c rustfmt -c clippy
+          rustup default 1.99.0
+
+      - name: Validate shell scripts and JSON lockfiles
+        run: |
+          bash -n scripts/*.sh docker/entrypoint.sh
+          python3 -m json.tool forks.lock.json >/dev/null
+
+      - name: Check y2-companion formatting, clippy, and unit tests
+        working-directory: y2-companion
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Cross-compile ARMv7 y2-companion and run QEMU smoke checks
+        working-directory: y2-companion
+        run: |
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+          CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc \
+          AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar \
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-cpu=cortex-a7" \
+          cargo build --release --locked --offline --target armv7-unknown-linux-gnueabihf
+
+          BIN="target/armv7-unknown-linux-gnueabihf/release/y2-companion"
+          file "${BIN}" | grep -q "ARM, EABI5"
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "${BIN}" --version
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "${BIN}" status
+
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          ln -s "${PWD}/${BIN}" "${TMPDIR}/y2-gifts"
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf -0 y2-gifts "${TMPDIR}/y2-gifts" test --date 2027-02-14 --dry-run

@@ -1,0 +1,439 @@
+name: Release Candidate Build
+
+on:
+  push:
+    branches:
+      - 'release/**'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: '4-part version tag override (e.g. 0.1.0.0; defaults to release/<tag> suffix)'
+        required: false
+        default: ''
+        type: string
+      y2linux_ref:
+        description: 'Optional Y2Linux git ref/commit override (defaults to forks.lock.json)'
+        required: false
+        default: ''
+        type: string
+      y2reborn_ref:
+        description: 'Optional Y2Reborn git ref/commit override (defaults to forks.lock.json)'
+        required: false
+        default: ''
+        type: string
+      use_dev_key:
+        description: 'Sign with Y2_OTA_DEV_KEY_B64 instead of Y2_OTA_RELEASE_KEY_B64'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: 'Publish signed OTA bundle to GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    name: Build, Sign & Publish Y2Allen OTA Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Determine release tag
+        id: meta
+        run: |
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG}" ]; then
+            case "${GITHUB_REF_NAME}" in
+              release/*) TAG="${GITHUB_REF_NAME#release/}" ;;
+              *) TAG="0.0.0.${GITHUB_RUN_NUMBER}" ;;
+            esac
+          fi
+          if ! printf '%s' "${TAG}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
+            echo "ERROR: Release tag '${TAG}' must use 0.0.0.0 format (e.g. 0.1.0.0)" >&2
+            exit 1
+          fi
+          SAFE_TAG="${TAG//\//-}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "safe_tag=${SAFE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+        env:
+          INPUT_TAG: ${{ inputs.version_tag }}
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift
+          df -h
+
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
+
+      - name: Resolve fork pins from forks.lock.json
+        id: forks
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          lock = json.loads(open("forks.lock.json").read())
+          y2linux_ref = os.environ.get("INPUT_Y2LINUX_REF", "").strip() or lock["Y2Linux"]["commit"]
+          y2reborn_ref = os.environ.get("INPUT_Y2REBORN_REF", "").strip() or lock["Y2Reborn"]["commit"]
+          print(f"y2linux_repo={lock['Y2Linux']['repo']}")
+          print(f"y2linux_ref={y2linux_ref}")
+          print(f"y2reborn_repo={lock['Y2Reborn']['repo']}")
+          print(f"y2reborn_ref={y2reborn_ref}")
+          PY
+        env:
+          INPUT_Y2LINUX_REF: ${{ inputs.y2linux_ref }}
+          INPUT_Y2REBORN_REF: ${{ inputs.y2reborn_ref }}
+
+      - name: Checkout Y2Linux fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.forks.outputs.y2linux_repo }}
+          ref: ${{ steps.forks.outputs.y2linux_ref }}
+          path: upstream/Y2Linux
+          fetch-depth: 0
+
+      - name: Checkout Y2Reborn fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.forks.outputs.y2reborn_repo }}
+          ref: ${{ steps.forks.outputs.y2reborn_ref }}
+          path: upstream/Y2Reborn
+          fetch-depth: 0
+
+      - name: Install Buildroot & Y2Linux host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            android-sdk-libsparse-utils \
+            bc \
+            binutils \
+            bison \
+            bubblewrap \
+            build-essential \
+            bzip2 \
+            ca-certificates \
+            cpio \
+            curl \
+            diffutils \
+            e2fsprogs \
+            file \
+            findutils \
+            flex \
+            gawk \
+            gcc-arm-linux-gnueabihf \
+            git \
+            gzip \
+            libc6-armhf-cross \
+            libc6-dev-armhf-cross \
+            libgcc-s1-armhf-cross \
+            libsodium-dev \
+            libsodium23 \
+            libssl-dev \
+            make \
+            patch \
+            perl \
+            pkg-config \
+            python3 \
+            python3-pyelftools \
+            qemu-user \
+            rsync \
+            tar \
+            unzip \
+            util-linux \
+            wget \
+            xz-utils \
+            zlib1g-dev \
+            zstd
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Cache GNU Make 4.4.1
+        id: cache-make
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/make-4.4.1
+          key: make-4.4.1-ubuntu2404
+
+      - name: Build GNU Make 4.4.1 if not cached
+        if: steps.cache-make.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz -o /tmp/make-4.4.1.tar.gz
+          echo "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  /tmp/make-4.4.1.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/make-4.4.1.tar.gz -C /tmp
+          cd /tmp/make-4.4.1
+          ./configure --prefix="$HOME/.local/make-4.4.1"
+          make -j"$(nproc)"
+          make install
+          rm -rf /tmp/make-4.4.1 /tmp/make-4.4.1.tar.gz
+
+      - name: Activate GNU Make 4.4.1 and Rust 1.99.0
+        run: |
+          echo "$HOME/.local/make-4.4.1/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/make-4.4.1/bin/make" --version
+          rustup toolchain install 1.99.0 --profile minimal \
+            --target armv7-unknown-linux-gnueabihf \
+            -c rustfmt -c clippy
+          rustup default 1.99.0
+          mkdir -p "$HOME/.cargo/bin"
+          if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            ln -sf "$(command -v cargo)" "$HOME/.cargo/bin/cargo"
+          fi
+
+      - name: Cache locked downloads and Buildroot dl
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/.cache/downloads
+            upstream/Y2Linux/.cache/apks
+            upstream/Y2Linux/.cache/buildroot-dl
+          key: y2-dl-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py') }}
+
+      - name: Cache Buildroot ccache
+        uses: actions/cache@v4
+        with:
+          path: upstream/Y2Linux/.cache/ccache
+          key: release-ccache-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            release-ccache-${{ github.ref_name }}-
+            release-ccache-
+
+      - name: Prepare locked Y2Linux sources and buildroot environment
+        working-directory: upstream/Y2Linux
+        run: |
+          python3 -m tools.production.prepare
+
+      - name: Build Y2Linux + Y2Allen candidate images (--public)
+        working-directory: upstream/Y2Linux
+        env:
+          Y2_EXTRA_BR2_EXTERNAL: ${{ github.workspace }}/br2-external
+          Y2_BR2_CONFIG_FRAGMENT: ${{ github.workspace }}/br2-external/configs/y2allen.fragment
+          CCACHE_MAXSIZE: 2G
+        run: |
+          python3 tools/production/build.py --output out/y2-build --public
+
+      - name: Verify ARM ELF ABI and Y2ROOT contents
+        working-directory: upstream/Y2Linux
+        run: |
+          python3 tools/production/check_elf.py out/y2-build/buildroot/target
+
+          ROOTFS="out/y2-build/buildroot/images/rootfs.ext4"
+          debugfs -R "stat /usr/sbin/y2-companion" "${ROOTFS}" | grep -q "Type: regular"
+          for link in /usr/bin/y2-gifts /usr/bin/y2-backup /usr/bin/y2-restore; do
+            debugfs -R "stat ${link}" "${ROOTFS}" | grep -q "Type: symlink"
+          done
+          debugfs -R "stat /usr/sbin/y2-update-core" "${ROOTFS}" | grep -q "Type: regular"
+
+          CHANNEL_JSON="$(debugfs -R "cat /etc/y2linux/update-channel.json" "${ROOTFS}")"
+          echo "${CHANNEL_JSON}" | grep -q "cbehn/Y2Allen"
+          if echo "${CHANNEL_JSON}" | grep -q "SchulzCode"; then
+            echo "ERROR: update-channel.json still references SchulzCode" >&2
+            exit 1
+          fi
+
+          TRUST_JSON="$(debugfs -R "cat /etc/y2linux/update-trust.json" "${ROOTFS}")"
+          echo "${TRUST_JSON}" | grep -q "y2allen-development-20261213"
+          echo "${TRUST_JSON}" | grep -q "y2allen-release-20261213"
+          if echo "${TRUST_JSON}" | grep -q "platform-v1-"; then
+            echo "ERROR: update-trust.json still contains upstream SchulzCode keys" >&2
+            exit 1
+          fi
+
+      - name: Stage raw candidate images
+        run: |
+          OUT_ART="artifacts/candidate"
+          BUILD="upstream/Y2Linux/out/y2-build"
+          mkdir -p "${OUT_ART}"
+          cp -f "${BUILD}/BOOTIMG.img" "${OUT_ART}/BOOTIMG.img"
+          cp -f "${BUILD}/buildroot/images/rootfs.ext4" "${OUT_ART}/Y2ROOT.img"
+          cp -f "${BUILD}/versions.json" "${OUT_ART}/versions.json"
+          if [ -f "${BUILD}/RECOVERY.img" ]; then
+            cp -f "${BUILD}/RECOVERY.img" "${OUT_ART}/RECOVERY.img"
+          fi
+          (cd "${OUT_ART}" && sha256sum * > SHA256SUMS)
+          ls -lh "${OUT_ART}"
+
+      - name: Upload raw candidate artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2allen-candidate-${{ steps.meta.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/candidate/
+          retention-days: 14
+
+      - name: Sign OTA bundle and verify with ARMv7 y2-update-core
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          USE_DEV: ${{ inputs.use_dev_key }}
+          DEV_KEY_B64: ${{ secrets.Y2_OTA_DEV_KEY_B64 }}
+          REL_KEY_B64: ${{ secrets.Y2_OTA_RELEASE_KEY_B64 }}
+        run: |
+          if [ "${USE_DEV}" = "true" ]; then
+            KEY_B64="${DEV_KEY_B64}"
+            KEY_ID="y2allen-development-20261213"
+            KEY_FILE="ota-dev.key"
+          else
+            KEY_B64="${REL_KEY_B64}"
+            KEY_ID="y2allen-release-20261213"
+            KEY_FILE="ota-release.key"
+          fi
+
+          if [ -z "${KEY_B64}" ]; then
+            echo "ERROR: Signing secret for ${KEY_ID} is not configured" >&2
+            exit 1
+          fi
+
+          rm -rf /tmp/y2-keys
+          mkdir -m 0700 -p /tmp/y2-keys
+          printf '%s' "${KEY_B64}" | base64 -d > "/tmp/y2-keys/${KEY_FILE}"
+          chmod 0600 "/tmp/y2-keys/${KEY_FILE}"
+
+          gh release download --repo "${GITHUB_REPOSITORY}" -p releases.json -O /tmp/prev-releases.json >/dev/null 2>&1 || true
+
+          python3 - <<PY
+          import json
+          from pathlib import Path
+
+          versions = json.loads(Path("artifacts/candidate/versions.json").read_text())
+          versions["release_version"] = "${TAG}"
+          Path("/tmp/ota-versions.json").write_text(json.dumps(versions, indent=2) + "\n")
+          PY
+
+          SEQ="$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+          versions = json.loads(Path("artifacts/candidate/versions.json").read_text())
+          seq = versions["update_sequence"] + 1
+          prev_path = Path("/tmp/prev-releases.json")
+          if prev_path.is_file():
+              prev = json.loads(prev_path.read_text())
+              prev_seq = prev.get("latest", {}).get("sequence", 0)
+              if prev_seq >= seq:
+                  seq = prev_seq + 1
+          print(seq)
+          PY
+          )"
+
+          EXTRA_ARGS=()
+          if [ -f "artifacts/candidate/RECOVERY.img" ]; then
+            EXTRA_ARGS+=(--recovery "artifacts/candidate/RECOVERY.img")
+          fi
+          if [ "${USE_DEV}" = "true" ]; then
+            EXTRA_ARGS+=(--development-downgrade)
+          fi
+
+          rm -rf artifacts/ota
+          python3 upstream/Y2Linux/tools/update/package.py package \
+            --image artifacts/candidate/Y2ROOT.img \
+            --bootimg artifacts/candidate/BOOTIMG.img \
+            --versions /tmp/ota-versions.json \
+            --output artifacts/ota \
+            --private "/tmp/y2-keys/${KEY_FILE}" \
+            --key-id "${KEY_ID}" \
+            --sequence "${SEQ}" \
+            --minimum-sequence 1 \
+            --rollback-allowed \
+            --notes "Y2Allen ${TAG} (sequence ${SEQ})" \
+            "${EXTRA_ARGS[@]}" >/dev/null
+
+          python3 - <<PY
+          import json, sys, time
+          from pathlib import Path
+
+          sys.path.insert(0, "upstream/Y2Linux")
+          from tools.update import package
+
+          out_dir = Path("artifacts/ota")
+          prev_path = Path("/tmp/prev-releases.json")
+          prev = json.loads(prev_path.read_text()) if prev_path.is_file() else None
+          serial = int(time.time())
+          if prev and prev.get("serial", 0) >= serial:
+              serial = prev["serial"] + 1
+          withdrawn = (prev or {}).get("withdrawn", [])
+          latest = package.index_entry("${TAG}", (out_dir / "manifest.json").read_bytes())
+          index = package.release_index(out_dir, latest, Path("/tmp/y2-keys/${KEY_FILE}"), "${KEY_ID}", serial, withdrawn)
+          print(json.dumps(index, indent=2))
+          PY
+
+          (cd artifacts/ota && sha256sum rootfs.ext4.gz bootimg.img.gz manifest.json manifest.sig releases.json releases.sig $([ -f recovery.img.gz ] && echo recovery.img.gz) > SHA256SUMS)
+
+          TARGET="${GITHUB_WORKSPACE}/upstream/Y2Linux/out/y2-build/buildroot/target"
+          QEMU="${GITHUB_WORKSPACE}/upstream/Y2Linux/.cache/environment/usr/bin/qemu-arm"
+          run_core() {
+            local dir="$1"
+            shift
+            bwrap --unshare-all --uid 0 --gid 0 \
+              --ro-bind "${TARGET}" / \
+              --dev /dev --proc /proc \
+              --tmpfs /data --tmpfs /run --tmpfs /tmp \
+              --ro-bind "${dir}" /tmp/ota \
+              --ro-bind "${QEMU}" /run/qemu \
+              -- sh -c "mkdir -m 0700 -p /data/updates /run/y2 && /run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core $* /tmp/ota"
+          }
+
+          run_core "${GITHUB_WORKSPACE}/artifacts/ota" check >/dev/null
+          echo "ARMv7 y2-update-core check: PASS"
+          run_core "${GITHUB_WORKSPACE}/artifacts/ota" check-index >/dev/null
+          echo "ARMv7 y2-update-core check-index: PASS"
+
+          TMP_TAMPER="$(mktemp -d)"
+          trap 'rm -rf "${TMP_TAMPER}"' EXIT
+          cp -a artifacts/ota/. "${TMP_TAMPER}/"
+          python3 -c "from pathlib import Path; p=Path('${TMP_TAMPER}/manifest.json'); b=bytearray(p.read_bytes()); b[10]^=1; p.write_bytes(bytes(b))"
+          if run_core "${TMP_TAMPER}" check >/dev/null 2>&1; then
+            echo "ERROR: tampered manifest.json was accepted!" >&2
+            exit 1
+          fi
+          cp -f artifacts/ota/manifest.json "${TMP_TAMPER}/manifest.json"
+          python3 -c "from pathlib import Path; p=Path('${TMP_TAMPER}/releases.json'); b=bytearray(p.read_bytes()); b[10]^=1; p.write_bytes(bytes(b))"
+          if run_core "${TMP_TAMPER}" check-index >/dev/null 2>&1; then
+            echo "ERROR: tampered releases.json was accepted!" >&2
+            exit 1
+          fi
+          echo "Tamper rejection checks: PASS"
+
+      - name: Cleanup temporary signing key directory
+        if: always()
+        run: rm -rf /tmp/y2-keys /tmp/prev-releases.json /tmp/ota-versions.json
+
+      - name: Upload signed OTA bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2allen-ota-${{ steps.meta.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/ota/
+          retention-days: 14
+
+      - name: Publish signed OTA release to GitHub Releases
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          NOTES=$(cat <<EOF
+          Y2Allen \`${TAG}\` OTA release (built from \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`).
+
+          - \`Y2Linux\`: \`${{ steps.forks.outputs.y2linux_ref }}\`
+          - \`Y2Reborn\`: \`${{ steps.forks.outputs.y2reborn_ref }}\`
+          - Signed and verified via ARMv7 \`y2-update-core check\` and \`check-index\`.
+          EOF
+          )
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" artifacts/ota/* --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "Y2Allen ${TAG}" --notes "${NOTES}" --latest
+          else
+            gh release create "${TAG}" artifacts/ota/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Y2Allen ${TAG}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

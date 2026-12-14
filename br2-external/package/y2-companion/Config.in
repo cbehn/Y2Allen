@@ -1,0 +1,8 @@
+config BR2_PACKAGE_Y2_COMPANION
+	bool "y2-companion (Y2Allen multicall companion CLI/daemon)"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_USE_MMU
+	depends on !BR2_STATIC_LIBS
+	help
+	  Multicall Rust companion binary (/usr/sbin/y2-companion) and
+	  symlinks (y2-gifts, y2-backup, y2-restore) for Y2Allen.

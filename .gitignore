@@ -1,0 +1,23 @@
+# Layer 2 & Layer 3 private data (strictly local, never committed)
+private/
+media-staging/
+curation/private/
+
+# Local fork checkouts (managed by scripts/bootstrap-forks.sh)
+upstream/
+
+# Build outputs, caches, and Rust targets
+artifacts/
+out/
+.cache/
+**/target/
+
+# Private keys & secrets
+*.key
+*.pem
+*.sec
+
+# OS / editor artifacts
+.DS_Store
+*.swp
+*~

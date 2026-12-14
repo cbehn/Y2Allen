@@ -1,0 +1,18 @@
+[package]
+name = "y2-companion"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+description = "Multicall companion daemon and CLI for Y2Allen on Innioasis Y2"
+
+[[bin]]
+name = "y2-companion"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+panic = "unwind"

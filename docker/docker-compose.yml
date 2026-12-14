@@ -1,0 +1,27 @@
+services:
+  y2-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    platform: linux/amd64
+    privileged: true
+    init: true
+    stdin_open: true
+    tty: true
+    working_dir: /work
+    environment:
+      Y2_EXTRA_BR2_EXTERNAL: /work/br2-external
+      Y2_BR2_CONFIG_FRAGMENT: /work/br2-external/configs/y2allen.fragment
+      Y2_COMPANION_DIR: /work/y2-companion
+    volumes:
+      - ..:/work
+      - y2linux-cache:/work/upstream/Y2Linux/.cache
+      - y2linux-out:/work/upstream/Y2Linux/out
+      - cargo-registry:/home/builder/.cargo/registry
+      - y2companion-target:/work/y2-companion/target
+
+volumes:
+  y2linux-cache:
+  y2linux-out:
+  cargo-registry:
+  y2companion-target:
