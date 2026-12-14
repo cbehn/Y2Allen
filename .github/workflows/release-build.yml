@@ -406,13 +406,20 @@ jobs:
           run_core() {
             local dir="$1"
             shift
+            local tmp_env rc=0
+            tmp_env="$(mktemp -d)"
+            mkdir -m 0700 -p "${tmp_env}/data/updates" "${tmp_env}/run/y2"
             bwrap --unshare-all --uid 0 --gid 0 \
               --ro-bind "${TARGET}" / \
               --dev /dev --proc /proc \
-              --tmpfs /data --tmpfs /run --tmpfs /tmp \
+              --bind "${tmp_env}/data" /data \
+              --bind "${tmp_env}/run" /run \
+              --tmpfs /tmp \
               --ro-bind "${dir}" /tmp/ota \
-              --ro-bind "${QEMU}" /run/qemu \
-              -- sh -c "mkdir -m 0700 -p /data/updates /run/y2 && /run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core $* /tmp/ota"
+              --ro-bind "${QEMU}" /tmp/qemu-arm \
+              -- /tmp/qemu-arm -cpu cortex-a7 /usr/sbin/y2-update-core "$@" /tmp/ota || rc=$?
+            rm -rf "${tmp_env}"
+            return "${rc}"
           }
 
           run_core "${GITHUB_WORKSPACE}/artifacts/ota" check >/dev/null

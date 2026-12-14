@@ -14,35 +14,42 @@ fi
 
 WORK_TMP="$(mktemp -d)"
 trap "rm -rf ${WORK_TMP}" EXIT
+mkdir -m 0700 -p "${WORK_TMP}/ota" "${WORK_TMP}/sim-data/updates/pending" "${WORK_TMP}/sim-run/y2"
+
+run_core() {
+    bwrap --unshare-all --uid 0 --gid 0 \
+        --ro-bind "${TARGET}" / \
+        --dev /dev --proc /proc \
+        --bind "${WORK_TMP}/sim-data" /data \
+        --bind "${WORK_TMP}/sim-run" /run \
+        --tmpfs /tmp \
+        --ro-bind "${WORK_TMP}/ota" /tmp/ota \
+        --ro-bind "${QEMU}" /tmp/qemu-arm \
+        -- /tmp/qemu-arm -cpu cortex-a7 /usr/sbin/y2-update-core "$@"
+}
 
 CHANNEL_FILE="${TARGET}/etc/y2linux/update-channel.json"
 INDEX_URL="$(python3 -c "import json; print(json.load(open(\"${CHANNEL_FILE}\"))[\"index_url\"])")"
 RELEASE_TMPL="$(python3 -c "import json; print(json.load(open(\"${CHANNEL_FILE}\"))[\"release_url\"])")"
 
 echo "==> Channel index_url: ${INDEX_URL}"
-curl -fsSL "${INDEX_URL}" -o "${WORK_TMP}/releases.json"
-curl -fsSL "${INDEX_URL%.json}.sig" -o "${WORK_TMP}/releases.sig"
+curl -fsSL "${INDEX_URL}" -o "${WORK_TMP}/ota/releases.json"
+curl -fsSL "${INDEX_URL%.json}.sig" -o "${WORK_TMP}/ota/releases.sig"
 
 echo "==> Verifying live release index with ARMv7 y2-update-core check-index"
-INDEX_OUT="$(bwrap --unshare-all --uid 0 --gid 0 \
-    --ro-bind "${TARGET}" / \
-    --dev /dev --proc /proc \
-    --tmpfs /data --tmpfs /run --tmpfs /tmp \
-    --ro-bind "${WORK_TMP}" /tmp/ota \
-    --ro-bind "${QEMU}" /run/qemu \
-    -- sh -c "mkdir -m 0700 -p /data/updates /run/y2 && /run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core check-index /tmp/ota")"
+INDEX_OUT="$(run_core check-index /tmp/ota)"
 echo "${INDEX_OUT}"
 
-TAG="$(python3 -c "import json; print(json.loads(open(\"${WORK_TMP}/releases.json\").read())[\"latest\"][\"tag\"])")"
-EXPECTED_MANIFEST_SHA="$(python3 -c "import json; print(json.loads(open(\"${WORK_TMP}/releases.json\").read())[\"latest\"][\"manifest_sha256\"])")"
+TAG="$(python3 -c "import json; print(json.loads(open(\"${WORK_TMP}/ota/releases.json\").read())[\"latest\"][\"tag\"])")"
+EXPECTED_MANIFEST_SHA="$(python3 -c "import json; print(json.loads(open(\"${WORK_TMP}/ota/releases.json\").read())[\"latest\"][\"manifest_sha256\"])")"
 MANIFEST_URL="${RELEASE_TMPL//\{tag\}/${TAG}}"
 BASE_URL="${MANIFEST_URL%/manifest.json}"
 
 echo "==> Fetching live release ${TAG} from ${BASE_URL}"
-curl -fsSL "${BASE_URL}/manifest.json" -o "${WORK_TMP}/manifest.json"
-curl -fsSL "${BASE_URL}/manifest.sig" -o "${WORK_TMP}/manifest.sig"
+curl -fsSL "${BASE_URL}/manifest.json" -o "${WORK_TMP}/ota/manifest.json"
+curl -fsSL "${BASE_URL}/manifest.sig" -o "${WORK_TMP}/ota/manifest.sig"
 
-ACTUAL_MANIFEST_SHA="$(sha256sum "${WORK_TMP}/manifest.json" | awk "{print \$1}")"
+ACTUAL_MANIFEST_SHA="$(sha256sum "${WORK_TMP}/ota/manifest.json" | awk "{print \$1}")"
 if [ "${ACTUAL_MANIFEST_SHA}" != "${EXPECTED_MANIFEST_SHA}" ]; then
     echo "ERROR: manifest.json SHA-256 mismatch (${ACTUAL_MANIFEST_SHA} != ${EXPECTED_MANIFEST_SHA})" >&2
     exit 1
@@ -50,38 +57,27 @@ fi
 echo "==> manifest.json SHA-256 matches signed release index: ${ACTUAL_MANIFEST_SHA}"
 
 for asset in rootfs.ext4.gz bootimg.img.gz recovery.img.gz; do
-    if python3 -c "import json, sys; m=json.load(open(\"${WORK_TMP}/manifest.json\")); sys.exit(0 if any(p[\"name\"]==\"${asset}\" for p in m[\"payloads\"].values()) else 1)"; then
+    if python3 -c "import json, sys; m=json.load(open(\"${WORK_TMP}/ota/manifest.json\")); sys.exit(0 if any(p[\"name\"]==\"${asset}\" for p in m[\"payloads\"].values()) else 1)"; then
         echo "==> Downloading ${asset}..."
-        curl -fsSL "${BASE_URL}/${asset}" -o "${WORK_TMP}/${asset}"
+        curl -fsSL "${BASE_URL}/${asset}" -o "${WORK_TMP}/ota/${asset}"
     fi
 done
 
 echo "==> Verifying payloads and queueing update with ARMv7 y2-update-core (check + queue)"
-bwrap --unshare-all --uid 0 --gid 0 \
-    --ro-bind "${TARGET}" / \
-    --dev /dev --proc /proc \
-    --tmpfs /data --tmpfs /run --tmpfs /tmp \
-    --ro-bind "${WORK_TMP}" /tmp/incoming \
-    --ro-bind "${QEMU}" /run/qemu \
-    -- sh -c "
-        set -eu
-        mkdir -m 0700 -p /data/updates /run/y2
-        mkdir -m 0700 -p /data/updates/pending
-        cp /tmp/incoming/* /data/updates/pending/
-        /run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core check /data/updates/pending >/dev/null
-        echo \"y2-update-core check: PASS\"
-        QUEUE_JSON=\$(/run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core queue)
-        echo \"y2-update-core queue: \${QUEUE_JSON}\"
-        printf \"%s\" \"\${QUEUE_JSON}\" | grep -q \"\\\"state\\\":\\\"Queued\\\"\"
-        /run/qemu -cpu cortex-a7 /usr/sbin/y2-update-core status | grep -q \"\\\"state\\\":\\\"Queued\\\"\"
-    "
+cp -f "${WORK_TMP}/ota/"* "${WORK_TMP}/sim-data/updates/pending/"
+run_core check /data/updates/pending >/dev/null
+echo "y2-update-core check: PASS"
+QUEUE_JSON="$(run_core queue)"
+echo "y2-update-core queue: ${QUEUE_JSON}"
+printf "%s" "${QUEUE_JSON}" | grep -q "\"state\":\"Queued\""
+run_core status | grep -q "\"state\":\"Queued\""
 
 echo "==> Verifying gzip decompression and raw SHA-256 of downloaded payloads"
 python3 - <<PY
 import gzip, hashlib, json
 from pathlib import Path
 
-d = Path("${WORK_TMP}")
+d = Path("${WORK_TMP}/ota")
 m = json.loads((d / "manifest.json").read_text())
 for key, info in m["payloads"].items():
     p = d / info["name"]
