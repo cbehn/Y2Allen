@@ -21,6 +21,6 @@
 
 ## Release Publishing Flow (`0.0.0.0` Version Format)
 
-1. Cut and push a `release/<M.m.p.b>` branch (e.g., `release/0.1.0.0`):
-   - `.github/workflows/release-build.yml` builds `BOOTIMG.img`, `RECOVERY.img`, and `Y2ROOT.img`, verifies ELF closure and `debugfs` invariants, signs `manifest.sig` and `releases.json`/`releases.sig` using `Y2_OTA_RELEASE_KEY_B64`, verifies everything with ARMv7 `y2-update-core` (`check`, `check-index`, tamper rejection), and publishes the GitHub Release tagged `0.1.0.0`.
+1. Cut and push a `release/<M.m.p>` branch (e.g., `release/0.1.0`):
+   - `.github/workflows/release-build.yml` auto-increments the 4th build number (`0.1.0.0`, `0.1.0.1`, ...), builds `BOOTIMG.img`, `RECOVERY.img`, and `Y2ROOT.img`, verifies ELF closure and `debugfs` invariants, signs `manifest.sig` and `releases.json`/`releases.sig` using `Y2_OTA_RELEASE_KEY_B64`, verifies everything with ARMv7 `y2-update-core` (`check`, `check-index`, tamper rejection), and publishes the GitHub Release tagged `0.1.0.0`.
 2. **Local Manual Fallback:** You can also build, sign, and publish locally via `./scripts/publish-ota.sh --tag 0.1.0.0 --publish --yes` (pass `--dev` to sign with `ota-dev.key`).

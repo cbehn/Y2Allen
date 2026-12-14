@@ -46,27 +46,6 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Determine release tag
-        id: meta
-        run: |
-          TAG="${INPUT_TAG:-}"
-          if [ -z "${TAG}" ]; then
-            case "${GITHUB_REF_NAME}" in
-              release/*) TAG="${GITHUB_REF_NAME#release/}" ;;
-              *) TAG="0.0.0.${GITHUB_RUN_NUMBER}" ;;
-            esac
-          fi
-          if ! printf '%s' "${TAG}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
-            echo "ERROR: Release tag '${TAG}' must use 0.0.0.0 format (e.g. 0.1.0.0)" >&2
-            exit 1
-          fi
-          SAFE_TAG="${TAG//\//-}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "safe_tag=${SAFE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "Release tag: ${TAG}"
-        env:
-          INPUT_TAG: ${{ inputs.version_tag }}
-
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift
@@ -74,6 +53,61 @@ jobs:
 
       - name: Checkout Y2Allen
         uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.version_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re, subprocess
+
+          override = os.environ.get("INPUT_TAG", "").strip()
+          if override:
+              if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?", override):
+                  raise SystemExit(f"ERROR: version_tag '{override}' must use 0.0.0.0 format")
+              tag = override
+          else:
+              ref_name = os.environ["GITHUB_REF_NAME"]
+              if ref_name.startswith("release/"):
+                  base_ver = ref_name[len("release/"):]
+                  if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", base_ver):
+                      raise SystemExit(f"ERROR: release branch '{ref_name}' must use release/<MAJOR>.<MINOR>.<PATCH> format (e.g. release/0.1.0)")
+              else:
+                  base_ver = "0.0.0"
+
+              pattern = re.compile(rf"^{re.escape(base_ver)}\.([0-9]+)$")
+              seen = []
+
+              ls_tags = subprocess.check_output(
+                  ["git", "ls-remote", "--tags", "origin", f"refs/tags/{base_ver}.*"],
+                  text=True,
+              )
+              for line in ls_tags.splitlines():
+                  ref = line.split("\t", 1)[-1]
+                  name = ref.removeprefix("refs/tags/").removesuffix("^{}")
+                  m = pattern.fullmatch(name)
+                  if m:
+                      seen.append(int(m.group(1)))
+
+              rel_json = subprocess.check_output(
+                  ["gh", "release", "list", "--repo", os.environ["GITHUB_REPOSITORY"], "--limit", "100", "--json", "tagName"],
+                  text=True,
+              )
+              for item in json.loads(rel_json):
+                  m = pattern.fullmatch(item.get("tagName", ""))
+                  if m:
+                      seen.append(int(m.group(1)))
+
+              next_build = (max(seen) + 1) if seen else 0
+              tag = f"{base_ver}.{next_build}"
+
+          safe_tag = tag.replace("/", "-")
+          print(f"tag={tag}")
+          print(f"safe_tag={safe_tag}")
+          PY
+          echo "Release tag: $(grep '^tag=' "$GITHUB_OUTPUT" || true)"
 
       - name: Resolve fork pins from forks.lock.json
         id: forks
