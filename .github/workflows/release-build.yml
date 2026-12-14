@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: '4-part version tag override (e.g. 0.1.0.0; defaults to release/<tag> suffix)'
+        description: '4-part version tag override (e.g. 0.1.0.0; defaults to release/<M.m.p>.<BUILD>)'
         required: false
         default: ''
         type: string
@@ -33,31 +33,41 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-publish:
-    name: Build, Sign & Publish Y2Allen OTA Release
+  plan:
+    name: Plan Release
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      safe_tag: ${{ steps.meta.outputs.safe_tag }}
+      y2linux_repo: ${{ steps.meta.outputs.y2linux_repo }}
+      y2linux_ref: ${{ steps.meta.outputs.y2linux_ref }}
+      y2reborn_repo: ${{ steps.meta.outputs.y2reborn_repo }}
+      y2reborn_ref: ${{ steps.meta.outputs.y2reborn_ref }}
+      use_dev_key: ${{ steps.meta.outputs.use_dev_key }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
 
     steps:
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift
-          df -h
-
       - name: Checkout Y2Allen
         uses: actions/checkout@v4
 
-      - name: Determine release tag
+      - name: Resolve release tag, fork pins, and publish mode
         id: meta
         env:
           INPUT_TAG: ${{ inputs.version_tag }}
+          INPUT_Y2LINUX_REF: ${{ inputs.y2linux_ref }}
+          INPUT_Y2REBORN_REF: ${{ inputs.y2reborn_ref }}
+          INPUT_USE_DEV: ${{ inputs.use_dev_key == true }}
+          INPUT_PUBLISH: ${{ github.event_name == 'push' || inputs.publish_release == true }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -104,45 +114,184 @@ jobs:
               tag = f"{base_ver}.{next_build}"
 
           safe_tag = tag.replace("/", "-")
-          print(f"tag={tag}")
-          print(f"safe_tag={safe_tag}")
-          PY
-          echo "Release tag: $(grep '^tag=' "$GITHUB_OUTPUT" || true)"
-
-      - name: Resolve fork pins from forks.lock.json
-        id: forks
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
           lock = json.loads(open("forks.lock.json").read())
           y2linux_ref = os.environ.get("INPUT_Y2LINUX_REF", "").strip() or lock["Y2Linux"]["commit"]
           y2reborn_ref = os.environ.get("INPUT_Y2REBORN_REF", "").strip() or lock["Y2Reborn"]["commit"]
+
+          print(f"tag={tag}")
+          print(f"safe_tag={safe_tag}")
           print(f"y2linux_repo={lock['Y2Linux']['repo']}")
           print(f"y2linux_ref={y2linux_ref}")
           print(f"y2reborn_repo={lock['Y2Reborn']['repo']}")
           print(f"y2reborn_ref={y2reborn_ref}")
+          print(f"use_dev_key={os.environ['INPUT_USE_DEV']}")
+          print(f"should_publish={os.environ['INPUT_PUBLISH']}")
           PY
+          cat "$GITHUB_OUTPUT"
+
+  preflight:
+    name: Check Companion & Scripts
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
+
+      - name: Install ARMv7 cross-linker and QEMU
         env:
-          INPUT_Y2LINUX_REF: ${{ inputs.y2linux_ref }}
-          INPUT_Y2REBORN_REF: ${{ inputs.y2reborn_ref }}
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            file \
+            gcc-arm-linux-gnueabihf \
+            libc6-armhf-cross \
+            libc6-dev-armhf-cross \
+            libgcc-s1-armhf-cross \
+            qemu-user
+
+      - name: Install Rust 1.99.0 toolchain
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal \
+            --target armv7-unknown-linux-gnueabihf \
+            -c rustfmt -c clippy
+          rustup default 1.99.0
+
+      - name: Validate shell scripts and JSON lockfiles
+        run: |
+          bash -n scripts/*.sh docker/entrypoint.sh
+          python3 -m json.tool forks.lock.json >/dev/null
+
+      - name: Check y2-companion formatting, clippy, and unit tests
+        working-directory: y2-companion
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Cross-compile ARMv7 y2-companion and run QEMU smoke checks
+        working-directory: y2-companion
+        run: |
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+          CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc \
+          AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar \
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-cpu=cortex-a7" \
+          cargo build --release --locked --offline --target armv7-unknown-linux-gnueabihf
+
+          BIN="target/armv7-unknown-linux-gnueabihf/release/y2-companion"
+          file "${BIN}" | grep -q "ARM, EABI5"
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "${BIN}" --version
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "${BIN}" status
+
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          ln -s "${PWD}/${BIN}" "${TMPDIR}/y2-gifts"
+          qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf -0 y2-gifts "${TMPDIR}/y2-gifts" test --date 2027-02-14 --dry-run
+
+  prepare:
+    name: Warm Build Caches
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Y2Linux fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.y2linux_repo }}
+          ref: ${{ needs.plan.outputs.y2linux_ref }}
+          path: upstream/Y2Linux
+          fetch-depth: 1
+
+      - name: Install minimal prepare dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            python3 \
+            tar \
+            xz-utils
+
+      - name: Cache GNU Make 4.4.1
+        id: cache-make
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/make-4.4.1
+          key: make-4.4.1-ubuntu2404
+
+      - name: Build GNU Make 4.4.1 if not cached
+        if: steps.cache-make.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz -o /tmp/make-4.4.1.tar.gz
+          echo "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  /tmp/make-4.4.1.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/make-4.4.1.tar.gz -C /tmp
+          cd /tmp/make-4.4.1
+          ./configure --prefix="$HOME/.local/make-4.4.1"
+          make -j"$(nproc)"
+          make install
+          rm -rf /tmp/make-4.4.1 /tmp/make-4.4.1.tar.gz
+
+      - name: Cache locked Y2Linux downloads and APKs
+        id: cache-prepare
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/.cache/downloads
+            upstream/Y2Linux/.cache/apks
+          key: y2-prepare-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json') }}
+
+      - name: Populate locked Y2Linux downloads and APKs if not cached
+        if: steps.cache-prepare.outputs.cache-hit != 'true'
+        working-directory: upstream/Y2Linux
+        run: |
+          python3 -m tools.production.prepare
+
+  build:
+    name: Build Candidate Images
+    needs: [plan, preflight, prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift
+          df -h
+
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
 
       - name: Checkout Y2Linux fork
         uses: actions/checkout@v4
         with:
-          repository: ${{ steps.forks.outputs.y2linux_repo }}
-          ref: ${{ steps.forks.outputs.y2linux_ref }}
+          repository: ${{ needs.plan.outputs.y2linux_repo }}
+          ref: ${{ needs.plan.outputs.y2linux_ref }}
           path: upstream/Y2Linux
           fetch-depth: 0
 
       - name: Checkout Y2Reborn fork
         uses: actions/checkout@v4
         with:
-          repository: ${{ steps.forks.outputs.y2reborn_repo }}
-          ref: ${{ steps.forks.outputs.y2reborn_ref }}
+          repository: ${{ needs.plan.outputs.y2reborn_repo }}
+          ref: ${{ needs.plan.outputs.y2reborn_ref }}
           path: upstream/Y2Reborn
           fetch-depth: 0
 
       - name: Install Buildroot & Y2Linux host dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -211,6 +360,41 @@ jobs:
           make install
           rm -rf /tmp/make-4.4.1 /tmp/make-4.4.1.tar.gz
 
+      - name: Cache locked Y2Linux downloads and APKs
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/.cache/downloads
+            upstream/Y2Linux/.cache/apks
+          key: y2-prepare-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json') }}
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: upstream/Y2Linux/.cache/buildroot-dl
+          key: y2-br2-dl-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment') }}
+          restore-keys: |
+            y2-br2-dl-
+
+      - name: Cache kernel build stage
+        id: cache-kernel
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/out/y2-build/kernel
+            upstream/Y2Linux/out/y2-build/y2-observer
+            upstream/Y2Linux/out/y2-build/kernel-source-commit
+          key: y2-kernel-${{ needs.plan.outputs.y2linux_ref }}
+
+      - name: Cache Buildroot ccache
+        uses: actions/cache@v4
+        with:
+          path: upstream/Y2Linux/.cache/ccache
+          key: release-ccache-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            release-ccache-${{ github.ref_name }}-
+            release-ccache-
+
       - name: Activate GNU Make 4.4.1 and Rust 1.99.0
         run: |
           echo "$HOME/.local/make-4.4.1/bin" >> "$GITHUB_PATH"
@@ -224,24 +408,6 @@ jobs:
             ln -sf "$(command -v cargo)" "$HOME/.cargo/bin/cargo"
           fi
 
-      - name: Cache locked downloads and Buildroot dl
-        uses: actions/cache@v4
-        with:
-          path: |
-            upstream/Y2Linux/.cache/downloads
-            upstream/Y2Linux/.cache/apks
-            upstream/Y2Linux/.cache/buildroot-dl
-          key: y2-dl-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py') }}
-
-      - name: Cache Buildroot ccache
-        uses: actions/cache@v4
-        with:
-          path: upstream/Y2Linux/.cache/ccache
-          key: release-ccache-${{ github.ref_name }}-${{ github.sha }}
-          restore-keys: |
-            release-ccache-${{ github.ref_name }}-
-            release-ccache-
-
       - name: Prepare locked Y2Linux sources and buildroot environment
         working-directory: upstream/Y2Linux
         run: |
@@ -254,7 +420,17 @@ jobs:
           Y2_BR2_CONFIG_FRAGMENT: ${{ github.workspace }}/br2-external/configs/y2allen.fragment
           CCACHE_MAXSIZE: 2G
         run: |
-          python3 tools/production/build.py --output out/y2-build --public
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ -f "out/y2-build/kernel-source-commit" ] \
+            && [ "$(cat out/y2-build/kernel-source-commit)" = "${HEAD_COMMIT}" ] \
+            && [ -x "out/y2-build/y2-observer" ] \
+            && [ -d "out/y2-build/kernel" ]; then
+            echo "Kernel cache hit — resuming from buildroot stage"
+            python3 tools/production/build.py --output out/y2-build --public --resume buildroot
+          else
+            rm -rf out/y2-build
+            python3 tools/production/build.py --output out/y2-build --public
+          fi
 
       - name: Verify ARM ELF ABI and Y2ROOT contents
         working-directory: upstream/Y2Linux
@@ -283,11 +459,11 @@ jobs:
             exit 1
           fi
 
-      - name: Stage raw candidate images
+      - name: Stage raw candidate images and minimal OTA verifier
         run: |
           OUT_ART="artifacts/candidate"
           BUILD="upstream/Y2Linux/out/y2-build"
-          mkdir -p "${OUT_ART}"
+          mkdir -p "${OUT_ART}" artifacts/verifier
           cp -f "${BUILD}/BOOTIMG.img" "${OUT_ART}/BOOTIMG.img"
           cp -f "${BUILD}/buildroot/images/rootfs.ext4" "${OUT_ART}/Y2ROOT.img"
           cp -f "${BUILD}/versions.json" "${OUT_ART}/versions.json"
@@ -297,18 +473,126 @@ jobs:
           (cd "${OUT_ART}" && sha256sum * > SHA256SUMS)
           ls -lh "${OUT_ART}"
 
+          VERIFIER_TMP="$(mktemp -d)"
+          trap 'rm -rf "${VERIFIER_TMP}"' EXIT
+          python3 - "${BUILD}/buildroot/target" "upstream/Y2Linux/.cache/environment/usr/bin/qemu-arm" "${VERIFIER_TMP}" <<'PY'
+          import os, re, shutil, subprocess, sys
+          from pathlib import Path
+
+          target = Path(sys.argv[1]).resolve()
+          qemu = Path(sys.argv[2]).resolve()
+          stage = Path(sys.argv[3]).resolve()
+          out = stage / "sysroot"
+
+          for sub in ("etc", "lib", "usr/lib", "usr/sbin", "dev", "proc", "data", "run", "tmp"):
+              (out / sub).mkdir(parents=True, exist_ok=True)
+
+          shutil.copy2(target / "usr/sbin/y2-update-core", out / "usr/sbin/y2-update-core")
+          shutil.copytree(target / "etc/y2linux", out / "etc/y2linux", dirs_exist_ok=True)
+
+          queue = [target / "usr/sbin/y2-update-core"]
+          seen = set()
+          while queue:
+              elf = queue.pop(0)
+              raw = subprocess.check_output(["arm-linux-gnueabihf-readelf", "-d", str(elf)], text=True)
+              for soname in re.findall(r"Shared library: \[([^\]]+)\]", raw):
+                  if soname in seen:
+                      continue
+                  seen.add(soname)
+                  for libdir in ("lib", "usr/lib"):
+                      cand = target / libdir / soname
+                      if cand.exists() or cand.is_symlink():
+                          real = cand.resolve()
+                          rel_real = real.relative_to(target)
+                          dst_real = out / rel_real
+                          dst_real.parent.mkdir(parents=True, exist_ok=True)
+                          if not dst_real.exists():
+                              shutil.copy2(real, dst_real)
+                          dst_link = out / libdir / soname
+                          if dst_link.resolve() != dst_real.resolve() and not dst_link.exists():
+                              dst_link.parent.mkdir(parents=True, exist_ok=True)
+                              os.symlink(os.path.relpath(dst_real, dst_link.parent), dst_link)
+                          queue.append(real)
+                          break
+
+          shutil.copy2(qemu, stage / "qemu-arm")
+          PY
+          tar -czf artifacts/verifier/ota-verifier.tar.gz -C "${VERIFIER_TMP}" sysroot qemu-arm
+          ls -lh artifacts/verifier/ota-verifier.tar.gz
+
       - name: Upload raw candidate artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: y2allen-candidate-${{ steps.meta.outputs.safe_tag }}-${{ github.run_number }}
+          name: y2allen-candidate-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
           path: artifacts/candidate/
           retention-days: 14
+
+      - name: Upload minimal OTA verifier artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2allen-ota-verifier-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/verifier/ota-verifier.tar.gz
+          retention-days: 3
+
+  sign:
+    name: Sign & Verify OTA
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Y2Linux fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.y2linux_repo }}
+          ref: ${{ needs.plan.outputs.y2linux_ref }}
+          path: upstream/Y2Linux
+          fetch-depth: 1
+
+      - name: Install signing & bubblewrap dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap \
+            ca-certificates \
+            libsodium23 \
+            python3
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Download candidate images
+        uses: actions/download-artifact@v4
+        with:
+          name: y2allen-candidate-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/candidate
+
+      - name: Download minimal OTA verifier
+        uses: actions/download-artifact@v4
+        with:
+          name: y2allen-ota-verifier-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/verifier
+
+      - name: Verify candidate checksums and unpack verifier
+        run: |
+          (cd artifacts/candidate && sha256sum -c SHA256SUMS)
+          rm -rf /tmp/ota-verifier
+          mkdir -p /tmp/ota-verifier
+          tar -xzf artifacts/verifier/ota-verifier.tar.gz -C /tmp/ota-verifier
+          test -x /tmp/ota-verifier/sysroot/usr/sbin/y2-update-core
+          test -x /tmp/ota-verifier/qemu-arm
 
       - name: Sign OTA bundle and verify with ARMv7 y2-update-core
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          USE_DEV: ${{ inputs.use_dev_key }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          USE_DEV: ${{ needs.plan.outputs.use_dev_key }}
           DEV_KEY_B64: ${{ secrets.Y2_OTA_DEV_KEY_B64 }}
           REL_KEY_B64: ${{ secrets.Y2_OTA_RELEASE_KEY_B64 }}
         run: |
@@ -401,8 +685,8 @@ jobs:
 
           (cd artifacts/ota && sha256sum rootfs.ext4.gz bootimg.img.gz manifest.json manifest.sig releases.json releases.sig $([ -f recovery.img.gz ] && echo recovery.img.gz) > SHA256SUMS)
 
-          TARGET="${GITHUB_WORKSPACE}/upstream/Y2Linux/out/y2-build/buildroot/target"
-          QEMU="${GITHUB_WORKSPACE}/upstream/Y2Linux/.cache/environment/usr/bin/qemu-arm"
+          SYSROOT="/tmp/ota-verifier/sysroot"
+          QEMU="/tmp/ota-verifier/qemu-arm"
           run_core() {
             local dir="$1"
             shift
@@ -410,7 +694,7 @@ jobs:
             tmp_env="$(mktemp -d)"
             mkdir -m 0700 -p "${tmp_env}/data/updates" "${tmp_env}/run/y2"
             bwrap --unshare-all --uid 0 --gid 0 \
-              --ro-bind "${TARGET}" / \
+              --ro-bind "${SYSROOT}" / \
               --dev /dev --proc /proc \
               --bind "${tmp_env}/data" /data \
               --bind "${tmp_env}/run" /run \
@@ -443,28 +727,49 @@ jobs:
           fi
           echo "Tamper rejection checks: PASS"
 
-      - name: Cleanup temporary signing key directory
+      - name: Cleanup temporary signing files
         if: always()
-        run: rm -rf /tmp/y2-keys /tmp/prev-releases.json /tmp/ota-versions.json
+        run: rm -rf /tmp/y2-keys /tmp/prev-releases.json /tmp/ota-versions.json /tmp/ota-verifier
 
       - name: Upload signed OTA bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: y2allen-ota-${{ steps.meta.outputs.safe_tag }}-${{ github.run_number }}
+          name: y2allen-ota-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
           path: artifacts/ota/
           retention-days: 14
 
+  publish:
+    name: Publish GitHub Release
+    needs: [plan, sign]
+    if: needs.plan.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download signed OTA bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: y2allen-ota-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/ota
+
+      - name: Verify signed OTA bundle checksums
+        run: |
+          (cd artifacts/ota && sha256sum -c SHA256SUMS)
+
       - name: Publish signed OTA release to GitHub Releases
-        if: github.event_name == 'push' || inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          Y2LINUX_REF: ${{ needs.plan.outputs.y2linux_ref }}
+          Y2REBORN_REF: ${{ needs.plan.outputs.y2reborn_ref }}
         run: |
           NOTES=$(cat <<EOF
           Y2Allen \`${TAG}\` OTA release (built from \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`).
 
-          - \`Y2Linux\`: \`${{ steps.forks.outputs.y2linux_ref }}\`
-          - \`Y2Reborn\`: \`${{ steps.forks.outputs.y2reborn_ref }}\`
+          - \`Y2Linux\`: \`${Y2LINUX_REF}\`
+          - \`Y2Reborn\`: \`${Y2REBORN_REF}\`
           - Signed and verified via ARMv7 \`y2-update-core check\` and \`check-index\`.
           EOF
           )
@@ -478,3 +783,129 @@ jobs:
               --notes "${NOTES}" \
               --latest
           fi
+
+  verify-live-ota:
+    name: Verify Live OTA Feed
+    needs: [plan, publish]
+    if: needs.plan.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install bubblewrap dependency
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap ca-certificates curl python3
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Download minimal OTA verifier
+        uses: actions/download-artifact@v4
+        with:
+          name: y2allen-ota-verifier-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
+          path: artifacts/verifier
+
+      - name: Test live public OTA release feed end-to-end
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          WORK_TMP="$(mktemp -d)"
+          trap 'rm -rf "${WORK_TMP}"' EXIT
+          mkdir -p "${WORK_TMP}/verifier"
+          tar -xzf artifacts/verifier/ota-verifier.tar.gz -C "${WORK_TMP}/verifier"
+
+          SYSROOT="${WORK_TMP}/verifier/sysroot"
+          QEMU="${WORK_TMP}/verifier/qemu-arm"
+          mkdir -m 0700 -p "${WORK_TMP}/ota" "${WORK_TMP}/sim-data/updates" "${WORK_TMP}/sim-run/y2"
+          mkdir -m 0700 -p "${WORK_TMP}/sim-data/updates/pending"
+          chmod 0700 "${WORK_TMP}/sim-data/updates" "${WORK_TMP}/sim-data/updates/pending" "${WORK_TMP}/sim-run/y2"
+
+          run_core() {
+            bwrap --unshare-all --uid 0 --gid 0 \
+              --ro-bind "${SYSROOT}" / \
+              --dev /dev --proc /proc \
+              --bind "${WORK_TMP}/sim-data" /data \
+              --bind "${WORK_TMP}/sim-run" /run \
+              --tmpfs /tmp \
+              --ro-bind "${WORK_TMP}/ota" /tmp/ota \
+              --ro-bind "${QEMU}" /tmp/qemu-arm \
+              -- /tmp/qemu-arm -cpu cortex-a7 /usr/sbin/y2-update-core "$@"
+          }
+
+          CHANNEL_FILE="${SYSROOT}/etc/y2linux/update-channel.json"
+          INDEX_URL="$(python3 -c "import json; print(json.load(open('${CHANNEL_FILE}'))['index_url'])")"
+          RELEASE_TMPL="$(python3 -c "import json; print(json.load(open('${CHANNEL_FILE}'))['release_url'])")"
+
+          echo "Polling ${INDEX_URL} for tag ${TAG}..."
+          for attempt in $(seq 1 12); do
+            if curl -fsSL "${INDEX_URL}" -o "${WORK_TMP}/ota/releases.json"; then
+              LIVE_TAG="$(python3 -c "import json; print(json.load(open('${WORK_TMP}/ota/releases.json'))['latest']['tag'])" 2>/dev/null || true)"
+              if [ "${LIVE_TAG}" = "${TAG}" ]; then
+                break
+              fi
+              echo "Attempt ${attempt}: got latest.tag=${LIVE_TAG:-empty}, waiting 5s..."
+            fi
+            if [ "${attempt}" -eq 12 ]; then
+              echo "ERROR: releases.json did not advertise ${TAG} in time" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          curl -fsSL "${INDEX_URL%.json}.sig" -o "${WORK_TMP}/ota/releases.sig"
+
+          run_core check-index /tmp/ota
+
+          EXPECTED_MANIFEST_SHA="$(python3 -c "import json; print(json.load(open('${WORK_TMP}/ota/releases.json'))['latest']['manifest_sha256'])")"
+          MANIFEST_URL="${RELEASE_TMPL//\{tag\}/${TAG}}"
+          BASE_URL="${MANIFEST_URL%/manifest.json}"
+
+          curl -fsSL "${BASE_URL}/manifest.json" -o "${WORK_TMP}/ota/manifest.json"
+          curl -fsSL "${BASE_URL}/manifest.sig" -o "${WORK_TMP}/ota/manifest.sig"
+          ACTUAL_MANIFEST_SHA="$(sha256sum "${WORK_TMP}/ota/manifest.json" | awk '{print $1}')"
+          if [ "${ACTUAL_MANIFEST_SHA}" != "${EXPECTED_MANIFEST_SHA}" ]; then
+            echo "ERROR: manifest.json SHA-256 mismatch (${ACTUAL_MANIFEST_SHA} != ${EXPECTED_MANIFEST_SHA})" >&2
+            exit 1
+          fi
+
+          for asset in rootfs.ext4.gz bootimg.img.gz recovery.img.gz; do
+            if python3 -c "import json, sys; m=json.load(open('${WORK_TMP}/ota/manifest.json')); sys.exit(0 if any(p['name']=='${asset}' for p in m['payloads'].values()) else 1)"; then
+              curl -fsSL "${BASE_URL}/${asset}" -o "${WORK_TMP}/ota/${asset}"
+            fi
+          done
+
+          cp -f "${WORK_TMP}/ota/"* "${WORK_TMP}/sim-data/updates/pending/"
+          run_core check /data/updates/pending >/dev/null
+          echo "Live y2-update-core check: PASS"
+          QUEUE_JSON="$(run_core queue)"
+          echo "Live y2-update-core queue: ${QUEUE_JSON}"
+          printf "%s" "${QUEUE_JSON}" | grep -q '"state":"Queued"'
+          run_core status | grep -q '"state":"Queued"'
+
+          python3 - "${WORK_TMP}/ota" <<'PY'
+          import gzip, hashlib, json, sys
+          from pathlib import Path
+
+          d = Path(sys.argv[1])
+          m = json.loads((d / "manifest.json").read_text())
+          for key, info in m["payloads"].items():
+              name = info["name"]
+              raw_bytes = info["raw_bytes"]
+              p = d / name
+              h = hashlib.sha256()
+              total = 0
+              with gzip.GzipFile(p, "rb") as gz:
+                  while chunk := gz.read(1024 * 1024):
+                      h.update(chunk)
+                      total += len(chunk)
+              assert total == raw_bytes, f"{key}: size mismatch {total} != {raw_bytes}"
+              assert h.hexdigest() == info["raw_sha256"], f"{key}: raw_sha256 mismatch"
+              print(f"Verified {key} ({name}): {total} bytes raw_sha256={h.hexdigest()[:12]}...")
+          PY
+          echo "Live public OTA verification PASSED (tag=${TAG})"
