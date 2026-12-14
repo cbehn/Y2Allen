@@ -14,7 +14,9 @@ fi
 
 WORK_TMP="$(mktemp -d)"
 trap "rm -rf ${WORK_TMP}" EXIT
-mkdir -m 0700 -p "${WORK_TMP}/ota" "${WORK_TMP}/sim-data/updates/pending" "${WORK_TMP}/sim-run/y2"
+mkdir -m 0700 -p "${WORK_TMP}/ota" "${WORK_TMP}/sim-data/updates" "${WORK_TMP}/sim-run/y2"
+mkdir -m 0700 -p "${WORK_TMP}/sim-data/updates/pending"
+chmod 0700 "${WORK_TMP}/sim-data/updates" "${WORK_TMP}/sim-data/updates/pending" "${WORK_TMP}/sim-run/y2"
 
 run_core() {
     bwrap --unshare-all --uid 0 --gid 0 \
@@ -80,16 +82,18 @@ from pathlib import Path
 d = Path("${WORK_TMP}/ota")
 m = json.loads((d / "manifest.json").read_text())
 for key, info in m["payloads"].items():
-    p = d / info["name"]
+    name = info["name"]
+    raw_bytes = info["raw_bytes"]
+    p = d / name
     h = hashlib.sha256()
     total = 0
     with gzip.GzipFile(p, "rb") as gz:
         while chunk := gz.read(1024 * 1024):
             h.update(chunk)
             total += len(chunk)
-    assert total == info["raw_bytes"], f"{key}: size mismatch {total} != {info[\"raw_bytes\"]}"
+    assert total == raw_bytes, f"{key}: size mismatch {total} != {raw_bytes}"
     assert h.hexdigest() == info["raw_sha256"], f"{key}: raw_sha256 mismatch"
-    print(f"Verified {key} ({info[\"name\"]}): {total} bytes raw_sha256={h.hexdigest()[:12]}...")
+    print(f"Verified {key} ({name}): {total} bytes raw_sha256={h.hexdigest()[:12]}...")
 PY
 
 echo "==> Live Docker OTA E2E emulation PASSED (tag=${TAG})"
