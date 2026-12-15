@@ -434,6 +434,7 @@ jobs:
         env:
           Y2_EXTRA_BR2_EXTERNAL: ${{ github.workspace }}/br2-external
           Y2_BR2_CONFIG_FRAGMENT: ${{ github.workspace }}/br2-external/configs/y2allen.fragment
+          Y2_RELEASE_VERSION: ${{ needs.plan.outputs.tag }}
           CCACHE_MAXSIZE: 2G
           KERNEL_HASH: ${{ steps.kernel-key.outputs.hash }}
         run: |
@@ -454,6 +455,8 @@ jobs:
 
       - name: Verify ARM ELF ABI and Y2ROOT contents
         working-directory: upstream/Y2Linux
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           TARGET="out/y2-build/buildroot/target"
           python3 tools/production/check_elf.py "${TARGET}"
@@ -472,6 +475,17 @@ jobs:
           grep -q "^CONFIG_TUN=y$" out/y2-build/kernel/.config
           strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.gift_vault"
           strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.staging"
+
+          VERSIONS_JSON="$(debugfs -R "cat /etc/y2linux/versions.json" "${ROOTFS}")"
+          VERSIONS_JSON="${VERSIONS_JSON}" python3 - <<'PY'
+          import json, os
+          data = json.loads(os.environ["VERSIONS_JSON"])
+          actual = data.get("release_version")
+          expected = os.environ["TAG"]
+          if actual != expected:
+              raise SystemExit(f"ERROR: /etc/y2linux/versions.json release_version={actual!r}, expected {expected!r}")
+          print(f"Verified /etc/y2linux/versions.json release_version={actual}")
+          PY
 
           CHANNEL_JSON="$(debugfs -R "cat /etc/y2linux/update-channel.json" "${ROOTFS}")"
           echo "${CHANNEL_JSON}" | grep -q "cbehn/Y2Allen"

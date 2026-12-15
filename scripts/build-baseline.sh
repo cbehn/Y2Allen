@@ -50,12 +50,24 @@ done
 
 SECONDS=0
 
+RELEASE_VERSION="${Y2_RELEASE_VERSION:-}"
+if [ -z "${RELEASE_VERSION}" ]; then
+    BRANCH="$(git -C "${ROOT_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+    if [[ "${BRANCH}" == release/* ]]; then
+        RELEASE_VERSION="${BRANCH#release/}-local"
+    else
+        SHORT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short=7 HEAD 2>/dev/null || echo "dev")"
+        RELEASE_VERSION="dev-${SHORT_SHA}"
+    fi
+fi
+
 # Keep macOS Finder metadata out of upstream git trees (build.py refuses dirty trees).
 find "${ROOT_DIR}/upstream/Y2Linux" "${ROOT_DIR}/upstream/Y2Reborn" -name .DS_Store -delete 2>/dev/null || true
 
 "${ROOT_DIR}/scripts/dev-shell.sh" bash -euo pipefail -c '
 MODE="$1"
 RESUME_STAGE="$2"
+RELEASE_VERSION="$3"
 cd /work/upstream/Y2Linux
 find /work/upstream/Y2Linux /work/upstream/Y2Reborn -name .DS_Store -delete 2>/dev/null || true
 
@@ -105,8 +117,9 @@ PY
     fi
 fi
 
+echo "==> Release version: ${RELEASE_VERSION}"
 echo "==> Running Y2Linux production baseline build"
-python3 tools/production/build.py "${BUILD_ARGS[@]}"
+Y2_RELEASE_VERSION="${RELEASE_VERSION}" python3 tools/production/build.py "${BUILD_ARGS[@]}"
 
 TARGET="/work/upstream/Y2Linux/out/y2-build/buildroot/target"
 ROOTFS="/work/upstream/Y2Linux/out/y2-build/buildroot/images/rootfs.ext4"
@@ -143,6 +156,17 @@ grep -q "^CONFIG_TUN=y$" /work/upstream/Y2Linux/out/y2-build/kernel/.config
 strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.gift_vault"
 strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.staging"
 
+VERSIONS_JSON="$(debugfs -R "cat /etc/y2linux/versions.json" "${OUT_ART}/Y2ROOT.img")"
+VERSIONS_JSON="${VERSIONS_JSON}" EXPECTED_VERSION="${RELEASE_VERSION}" python3 - <<'\''PY'\''
+import json, os
+data = json.loads(os.environ["VERSIONS_JSON"])
+actual = data.get("release_version")
+expected = os.environ["EXPECTED_VERSION"]
+if actual != expected:
+    raise SystemExit(f"ERROR: /etc/y2linux/versions.json release_version={actual!r}, expected {expected!r}")
+print(f"Verified /etc/y2linux/versions.json release_version={actual}")
+PY
+
 CHANNEL_JSON="$(debugfs -R "cat /etc/y2linux/update-channel.json" "${OUT_ART}/Y2ROOT.img")"
 echo "${CHANNEL_JSON}" | grep -q "cbehn/Y2Allen"
 if echo "${CHANNEL_JSON}" | grep -q "SchulzCode"; then
@@ -159,7 +183,7 @@ if echo "${TRUST_JSON}" | grep -q "platform-v1-"; then
 fi
 
 ls -lh "${OUT_ART}"
-' _ "${MODE}" "${RESUME_STAGE}"
+' _ "${MODE}" "${RESUME_STAGE}" "${RELEASE_VERSION}"
 
 ELAPSED="${SECONDS}"
 echo "==> Baseline build & verification PASSED in $((ELAPSED / 60))m $((ELAPSED % 60))s"
