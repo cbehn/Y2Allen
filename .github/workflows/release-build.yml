@@ -215,12 +215,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            bubblewrap \
             build-essential \
             ca-certificates \
             curl \
             python3 \
             tar \
             xz-utils
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
 
       - name: Cache GNU Make 4.4.1
         id: cache-make
