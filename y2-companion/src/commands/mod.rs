@@ -1,4 +1,4 @@
-//! Command handlers for `y2-companion` subcommands.
+//! Remaining scaffold command handlers (`sync`, `gifts`, `backup`, `restore`).
 
 use crate::storage;
 
@@ -76,16 +76,6 @@ pub fn gifts(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Run `setup` / `pair` subcommands.
-pub fn setup(args: &[String]) -> Result<(), String> {
-    let mode = args.first().map(String::as_str).unwrap_or("homelab");
-    println!(
-        "y2-companion setup: mode={mode} port={} (scaffold ready)",
-        storage::SETUP_SERVER_PORT
-    );
-    Ok(())
-}
-
 /// Run `backup` subcommand.
 pub fn backup(_args: &[String]) -> Result<(), String> {
     println!(
@@ -100,33 +90,6 @@ pub fn restore(_args: &[String]) -> Result<(), String> {
     println!(
         "y2-companion restore: scaffold ready (target={}, v1.1+)",
         storage::DATA_ROOT
-    );
-    Ok(())
-}
-
-/// Run `migrate` subcommand to initialize or upgrade `Y2DATA` schemas.
-pub fn migrate(_args: &[String]) -> Result<(), String> {
-    println!(
-        "y2-companion migrate: data_schema_version={} (scaffold ready)",
-        storage::DATA_SCHEMA_VERSION
-    );
-    Ok(())
-}
-
-/// Print machine-readable or human-readable companion status.
-pub fn status(_args: &[String]) -> Result<(), String> {
-    println!(
-        "{{\"service\":\"y2-companion\",\"version\":\"{}\",\"data_schema_version\":{},\"data_root\":\"{}\",\"sd_root\":\"{}\",\"namespaces\":{{\"music\":\"{}\",\"gift\":\"{}\",\"podcasts\":\"{}\",\"vault\":\"{}\",\"staging\":\"{}\"}},\"setup_port\":{}}}",
-        env!("CARGO_PKG_VERSION"),
-        storage::DATA_SCHEMA_VERSION,
-        storage::DATA_ROOT,
-        storage::SD_ROOT,
-        storage::SD_MUSIC_DIR,
-        storage::SD_GIFT_DIR,
-        storage::SD_PODCASTS_DIR,
-        storage::SD_GIFT_VAULT_DIR,
-        storage::SD_STAGING_DIR,
-        storage::SETUP_SERVER_PORT
     );
     Ok(())
 }

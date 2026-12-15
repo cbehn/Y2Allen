@@ -1,0 +1,29 @@
+#!/bin/sh
+# BusyBox crond reading persistent crontabs from /data/cron/.
+case "$1" in
+    start)
+        mkdir -p /data/cron /var/spool/cron
+        chmod 700 /data/cron
+        [ -f /data/cron/root ] || touch /data/cron/root
+        chmod 600 /data/cron/root
+        if [ ! -L /var/spool/cron/crontabs ]; then
+            rm -rf /var/spool/cron/crontabs
+            ln -s /data/cron /var/spool/cron/crontabs
+        fi
+        TZ_VAL="$(/usr/sbin/y2-companion time-status --posix-tz 2>/dev/null || echo UTC0)"
+        if [ -s /run/y2/crond.pid ] && kill -0 "$(cat /run/y2/crond.pid)" 2>/dev/null; then
+            exit 0
+        fi
+        TZ="${TZ_VAL}" start-stop-daemon -S -b -m -p /run/y2/crond.pid -x /bin/busybox -- crond -f -c /data/cron -S
+        ;;
+    stop)
+        start-stop-daemon -K -p /run/y2/crond.pid 2>/dev/null || :
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        exit 2
+        ;;
+esac

@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$1" in
+    start)
+        /usr/sbin/y2-companion migrate >/run/y2/companion-migrate.log 2>&1 || :
+        ;;
+    stop|restart)
+        ;;
+    *)
+        exit 2
+        ;;
+esac

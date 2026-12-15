@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::commands;
+use crate::storage::StoragePaths;
 
 /// Normalized invocation target resolved from `argv[0]` and arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,6 +17,11 @@ pub enum Command {
     Restore,
     Migrate,
     Status,
+    TimeStatus,
+    Cron,
+    Travel,
+    Event,
+    Logs,
 }
 
 /// Extract the lowercase applet basename from `argv[0]`.
@@ -45,13 +51,23 @@ pub fn resolve(args: &[String]) -> Result<(Command, &[String]), String> {
             Some("restore") => Ok((Command::Restore, &rest[1..])),
             Some("migrate") => Ok((Command::Migrate, &rest[1..])),
             Some("status") => Ok((Command::Status, &rest[1..])),
+            Some("time-status") => Ok((Command::TimeStatus, &rest[1..])),
+            Some("cron") => Ok((Command::Cron, &rest[1..])),
+            Some("travel") => Ok((Command::Travel, &rest[1..])),
+            Some("event") => Ok((Command::Event, &rest[1..])),
+            Some("logs") => Ok((Command::Logs, &rest[1..])),
             Some(unknown) => Err(format!("unknown subcommand: {unknown}")),
         },
     }
 }
 
-/// Execute the resolved command.
+/// Execute the resolved command using environment-configured storage paths.
 pub fn run(args: &[String]) -> Result<(), String> {
+    run_with_paths(args, &StoragePaths::from_env())
+}
+
+/// Execute the resolved command against explicit `StoragePaths`.
+pub fn run_with_paths(args: &[String], paths: &StoragePaths) -> Result<(), String> {
     let (command, sub_args) = resolve(args)?;
     match command {
         Command::Version => {
@@ -64,11 +80,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         Command::Sync => commands::sync(sub_args),
         Command::Gifts => commands::gifts(sub_args),
-        Command::Setup => commands::setup(sub_args),
+        Command::Setup => crate::setup_server::cmd_setup(paths, sub_args),
         Command::Backup => commands::backup(sub_args),
         Command::Restore => commands::restore(sub_args),
-        Command::Migrate => commands::migrate(sub_args),
-        Command::Status => commands::status(sub_args),
+        Command::Migrate => crate::migrate::cmd_migrate(paths, sub_args),
+        Command::Status => crate::status::cmd_status(paths, sub_args),
+        Command::TimeStatus => crate::time_gate::cmd_time_status(paths, sub_args),
+        Command::Cron => crate::cron::cmd_cron(paths, sub_args),
+        Command::Travel => crate::travel::cmd_travel(paths, sub_args),
+        Command::Event => crate::event::cmd_event(paths, sub_args),
+        Command::Logs => crate::logging::cmd_logs(paths, sub_args),
     }
 }
 
@@ -84,14 +105,19 @@ Usage:
   y2-restore [args...]
 
 Commands:
-  sync      Sync Navidrome music or Audiobookshelf podcasts
-  gifts     Check, dry-run test, or fetch surprise drops
-  setup     Run SSH key pairing or Home Lab Setup HTTP server
-  backup    Create a Y2DATA config/state snapshot (v1.1+)
-  restore   Restore a Y2DATA snapshot (v1.1+)
-  migrate   Initialize or migrate Y2DATA schemas
-  status    Print companion status as JSON
-  version   Print version information",
+  sync         Sync Navidrome music or Audiobookshelf podcasts
+  gifts        Check, dry-run test, or fetch surprise drops
+  setup        Run SSH key pairing or Home Lab Setup HTTP server
+  cron         List, toggle, or execute /data/cron/root jobs
+  travel       Query or toggle Travel / Offline Mode
+  event        Handle event-driven triggers (wall-charge, wake, ntp-sync)
+  time-status  Evaluate NTP/RTC time-validity gate and POSIX TZ
+  logs         Rotate or inspect bounded /data/logs/ storage
+  backup       Create a Y2DATA config/state snapshot (v1.1+)
+  restore      Restore a Y2DATA snapshot (v1.1+)
+  migrate      Initialize or migrate Y2DATA schemas
+  status       Print companion or full Home Lab status as JSON
+  version      Print version information",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -99,6 +125,7 @@ Commands:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn vec_args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
@@ -136,6 +163,11 @@ mod tests {
         let args = vec_args(&["y2-companion", "pair"]);
         let (cmd, _) = resolve(&args).expect("pair alias should resolve");
         assert_eq!(cmd, Command::Setup);
+
+        let args = vec_args(&["y2-companion", "time-status", "--posix-tz"]);
+        let (cmd, rest) = resolve(&args).expect("time-status should resolve");
+        assert_eq!(cmd, Command::TimeStatus);
+        assert_eq!(rest, &["--posix-tz"]);
     }
 
     #[test]
@@ -155,8 +187,20 @@ mod tests {
     }
 
     #[test]
-    fn status_and_migrate_succeed() {
-        assert!(run(&vec_args(&["y2-companion", "status"])).is_ok());
-        assert!(run(&vec_args(&["y2-companion", "migrate"])).is_ok());
+    fn status_and_migrate_succeed_in_isolated_root() {
+        let root =
+            std::env::temp_dir().join(format!("y2allen-dispatch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = StoragePaths {
+            data_root: root.join("data"),
+            sd_root: root.join("sd"),
+            run_root: root.join("run"),
+        };
+        assert!(run_with_paths(&vec_args(&["y2-companion", "status"]), &paths).is_ok());
+        assert!(run_with_paths(&vec_args(&["y2-companion", "migrate"]), &paths).is_ok());
+        assert!(run_with_paths(&vec_args(&["y2-companion", "cron", "list"]), &paths).is_ok());
+        assert!(run_with_paths(&vec_args(&["y2-companion", "travel", "status"]), &paths).is_ok());
+        assert!(run_with_paths(&vec_args(&["y2-companion", "time-status"]), &paths).is_ok());
+        let _ = fs::remove_dir_all(&root);
     }
 }

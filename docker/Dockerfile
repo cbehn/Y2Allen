@@ -78,6 +78,19 @@ RUN set -eux; \
     make install; \
     rm -rf /tmp/make-4.4.1 /tmp/make-4.4.1.tar.gz
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libdbus-1-dev \
+    libsqlite3-dev \
+    libblkid-dev \
+    libdrm-dev \
+    libgbm-dev \
+    libegl-dev \
+    libgles-dev \
+    libasound2-dev \
+    libmount-dev \
+    uuid-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY entrypoint.sh /usr/local/bin/y2-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/y2-entrypoint.sh
 

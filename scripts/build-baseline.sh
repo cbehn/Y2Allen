@@ -51,6 +51,15 @@ for link in /usr/bin/y2-gifts /usr/bin/y2-backup /usr/bin/y2-restore; do
     debugfs -R "stat ${link}" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: symlink"
 done
 debugfs -R "stat /usr/sbin/y2-update-core" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
+for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/profile.d/y2allen-tz.sh; do
+    debugfs -R "stat ${m3file}" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
+done
+(debugfs -R "stat /usr/bin/crontab" "${OUT_ART}/Y2ROOT.img" >/dev/null 2>&1 || debugfs -R "stat /usr/sbin/crond" "${OUT_ART}/Y2ROOT.img" >/dev/null 2>&1)
+
+echo "==> Verifying Milestone 3 kernel CONFIG_TUN=y and MTP exclusions"
+grep -q "^CONFIG_TUN=y$" /work/upstream/Y2Linux/out/y2-build/kernel/.config
+strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.gift_vault"
+strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.staging"
 
 CHANNEL_JSON="$(debugfs -R "cat /etc/y2linux/update-channel.json" "${OUT_ART}/Y2ROOT.img")"
 echo "${CHANNEL_JSON}" | grep -q "cbehn/Y2Allen"
