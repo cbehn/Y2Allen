@@ -145,8 +145,13 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             file \
             gcc-arm-linux-gnueabihf \
             libc6-armhf-cross \
@@ -213,8 +218,13 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             bubblewrap \
             build-essential \
             ca-certificates \
@@ -299,8 +309,13 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             android-sdk-libsparse-utils \
             bc \
             binutils \
@@ -473,9 +488,10 @@ jobs:
             debugfs -R "stat ${link}" "${ROOTFS}" | grep -q "Type: symlink"
           done
           debugfs -R "stat /usr/sbin/y2-update-core" "${ROOTFS}" | grep -q "Type: regular"
-          for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/profile.d/y2allen-tz.sh; do
+          for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/init.d/S56tailscaled /etc/profile.d/y2allen-tz.sh; do
             debugfs -R "stat ${m3file}" "${ROOTFS}" | grep -q "Type: regular"
           done
+          debugfs -R "cat /etc/init.d/S56tailscaled" "${ROOTFS}" | grep -q "TS_DEBUG_FIREWALL_MODE=nftables"
           (debugfs -R "stat /usr/bin/crontab" "${ROOTFS}" >/dev/null 2>&1 || debugfs -R "stat /usr/sbin/crond" "${ROOTFS}" >/dev/null 2>&1)
 
           grep -q "^CONFIG_TUN=y$" out/y2-build/kernel/.config
@@ -617,8 +633,13 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             bubblewrap \
             ca-certificates \
             libsodium23 \
@@ -860,8 +881,13 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap ca-certificates curl python3
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 bubblewrap ca-certificates curl python3
 
       - name: Enable unprivileged user namespaces for bubblewrap
         run: |

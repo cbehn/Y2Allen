@@ -619,12 +619,12 @@ mod tests {
     #[test]
     fn login_refusal_propagates_error_and_writes_companion_log() {
         let paths = temp_paths("login-err");
-        fs::create_dir_all(paths.run_root.clone()).unwrap();
+        fs::create_dir_all(paths.state_file().parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.run_root).unwrap();
+        // Hermetic refusal: independent of runner /sbin/ip interfaces or host tailscale binary.
+        fs::write(paths.state_file(), "{\"travel_mode\":true}\n").unwrap();
         let err = cmd_tailscale(&paths, &["login".to_string()]).unwrap_err();
-        assert!(
-            err.contains("Connect Wi-Fi") || err.contains("Travel Mode"),
-            "unexpected err: {err}"
-        );
+        assert_eq!(err, "Disable Travel Mode before signing in");
         let logged = fs::read_to_string(paths.companion_log_file()).unwrap();
         assert!(logged.contains(&err), "missing logged error in {logged}");
         let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());

@@ -20,9 +20,17 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install ARMv7 cross-linker and QEMU
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Drop unused third-party runner APT sources (e.g. packages.microsoft.com 403s) before updating Ubuntu mirrors
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             file \
             gcc-arm-linux-gnueabihf \
             libc6-armhf-cross \

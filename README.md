@@ -36,7 +36,7 @@ Custom firmware, companion daemon, and curation tooling for the **Innioasis Y2**
 ## GitHub Actions CI & Release Pipeline
 
 - **`.github/workflows/ci.yml`** runs on `main`, `release/**`, and pull requests: validates shell scripts, `forks.lock.json`, formatting, clippy, unit tests, and ARMv7 cross-build + `qemu-arm` execution for `y2-companion`.
-- **`.github/workflows/release-build.yml`** runs on **`release/<M.m.p>`** pushes (e.g., `release/0.1.0`) and `workflow_dispatch`: pins fork commits from [forks.lock.json](forks.lock.json), auto-increments the 4th build digit (`0.1.0.0`, `0.1.0.1`, ...), builds `BOOTIMG.img`, `RECOVERY.img`, and `Y2ROOT.img`, verifies `check_elf.py` and `debugfs` invariants, signs `manifest.sig` + `releases.json`/`releases.sig` using write-only GitHub Actions Secrets, verifies with ARMv7 `y2-update-core`, and publishes the GitHub Release (`0.1.0.0`).
+- **`.github/workflows/release-build.yml`** runs on **`release/<M.m.p>`** pushes (e.g., `release/0.1.0`) and `workflow_dispatch`: pins fork commits from [forks.lock.json](forks.lock.json), auto-increments the 4th build digit (`0.1.0.0`, `0.1.0.1`, ...), builds `BOOTIMG.img`, `RECOVERY.img`, and `Y2ROOT.img`, verifies `check_elf.py` and `debugfs` invariants, signs `manifest.sig` + `releases.json`/`releases.sig` using write-only GitHub Actions Secrets, verifies with ARMv7 `y2-update-core`, and publishes the GitHub Release (`0.1.0.0`). See [docs/CI_AND_RELEASE_NOTES.md](docs/CI_AND_RELEASE_NOTES.md) for CI hardening notes and incident postmortems.
 - **Manual / Local Fallback Signing & Publishing:** You can also sign and publish locally from `~/.config/y2allen/keys/` via [publish-ota.sh](scripts/publish-ota.sh):
   ```sh
   ./scripts/publish-ota.sh --tag 0.1.0.0 --publish --yes
