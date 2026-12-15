@@ -2,11 +2,12 @@
 # Tailscale daemon (tailscaled) with persistent state under /data/tailscale.
 case "$1" in
     start)
-        mkdir -p /data/tailscale /run/tailscale /run/y2 /data/logs /var/lib
+        mkdir -p /data/tailscale /run/tailscale /run/y2 /data/logs
+        mkdir -p /var/lib 2>/dev/null || :
         chmod 700 /data/tailscale
         if [ ! -L /var/lib/tailscale ]; then
-            rm -rf /var/lib/tailscale
-            ln -s /data/tailscale /var/lib/tailscale
+            rm -rf /var/lib/tailscale 2>/dev/null || :
+            ln -s /data/tailscale /var/lib/tailscale 2>/dev/null || :
         fi
         enabled="$(tr -d '[:space:]' < /data/tailscale/enabled 2>/dev/null || echo 0)"
         if [ "${enabled}" != "1" ]; then
@@ -20,9 +21,13 @@ case "$1" in
         if [ -s /run/y2/tailscaled.pid ] && kill -0 "$(cat /run/y2/tailscaled.pid)" 2>/dev/null; then
             exit 0
         fi
-        rm -f /run/tailscale/tailscaled.sock
-        env GOMEMLIMIT=48MiB GOGC=25 \
-            start-stop-daemon -S -b -m -p /run/y2/tailscaled.pid -x /usr/sbin/tailscaled -- \
+        rm -f /run/y2/tailscaled.pid /run/tailscale/tailscaled.sock
+        if [ -f /data/logs/tailscaled.log ] && [ "$(wc -c < /data/logs/tailscaled.log 2>/dev/null || echo 0)" -gt 65536 ]; then
+            mv -f /data/logs/tailscaled.log /data/logs/tailscaled.log.1 2>/dev/null || : > /data/logs/tailscaled.log
+        fi
+        env GOMEMLIMIT=48MiB GOGC=25 TS_DEBUG_FIREWALL_MODE=nftables \
+            start-stop-daemon -S -b -m -p /run/y2/tailscaled.pid -O /data/logs/tailscaled.log -x /usr/sbin/tailscaled -- \
+            --statedir=/data/tailscale \
             --state=/data/tailscale/tailscaled.state \
             --socket=/run/tailscale/tailscaled.sock \
             --tun=tailscale0 \

@@ -1,8 +1,10 @@
 //! Native Tailscale lifecycle, status inspection, and QR login orchestration.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
-use std::path::Path;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +21,7 @@ use crate::travel;
 const TAILSCALE_BIN: &str = "/usr/bin/tailscale";
 const TAILSCALED_BIN: &str = "/usr/sbin/tailscaled";
 const TAILSCALE_INIT: &str = "/etc/init.d/S56tailscaled";
+const FIREWALL_MODE_ENV: (&str, &str) = ("TS_DEBUG_FIREWALL_MODE", "nftables");
 
 /// Structured Tailscale status exported to `y2-platform` and `Y2Reborn`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +60,10 @@ impl TailscaleStatus {
 
 /// Handle `y2-companion tailscale <status|enable|disable|login|cancel|logout>`.
 pub fn cmd_tailscale(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
+    dispatch_tailscale(paths, args).map_err(|err| emit_json_error(paths, err))
+}
+
+fn dispatch_tailscale(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("status") | None => {
             println!("{}", query_status(paths).to_json());
@@ -79,6 +86,7 @@ pub fn cmd_tailscale(paths: &StoragePaths, args: &[String]) -> Result<(), String
         }
         Some("cancel") => {
             stop_pid_file(&paths.tailscale_login_pid_file());
+            let _ = fs::remove_file(login_err_file(paths));
             let st = query_status(paths);
             println!("{}", st.to_json());
             Ok(())
@@ -94,6 +102,15 @@ pub fn cmd_tailscale(paths: &StoragePaths, args: &[String]) -> Result<(), String
         }
         Some(other) => Err(format!("unknown tailscale subcommand: {other}")),
     }
+}
+
+fn emit_json_error(paths: &StoragePaths, err: String) -> String {
+    log_event(paths, "ERROR", "tailscale", &err);
+    println!(
+        "{{\"state\":\"Failed\",\"failure\":\"{}\"}}",
+        json_escape(&err)
+    );
+    err
 }
 
 /// Return whether Tailscale auto-start is enabled on `Y2DATA`.
@@ -116,7 +133,10 @@ pub fn ensure_running_if_enabled(paths: &StoragePaths) {
         return;
     }
     if !is_daemon_running(paths) && Path::new(TAILSCALE_INIT).is_file() {
-        let _ = Command::new(TAILSCALE_INIT).arg("start").output();
+        let _ = Command::new(TAILSCALE_INIT)
+            .arg("start")
+            .env(FIREWALL_MODE_ENV.0, FIREWALL_MODE_ENV.1)
+            .output();
     }
 }
 
@@ -135,7 +155,7 @@ fn is_installed() -> bool {
 
 fn is_daemon_running(paths: &StoragePaths) -> bool {
     read_pid_file(&paths.tailscale_pid_file()).is_some_and(is_pid_alive)
-        || paths.tailscale_socket_file().exists()
+        || UnixStream::connect(paths.tailscale_socket_file()).is_ok()
 }
 
 /// Query full Tailscale status using `tailscale status --json` and local interface state.
@@ -258,15 +278,89 @@ pub fn parse_tailscale_status_json(raw: &str) -> TailscaleStatus {
     st
 }
 
-fn wait_for_socket(sock: &Path, timeout: Duration) -> bool {
+fn login_err_file(paths: &StoragePaths) -> PathBuf {
+    paths.run_root.join("tailscale-login.err")
+}
+
+fn daemon_log_file(paths: &StoragePaths) -> PathBuf {
+    paths.logs_dir().join("tailscaled.log")
+}
+
+/// Extract a concise, single-line diagnostic from new log/stderr bytes written after `offset`.
+fn extract_tail_error(path: &Path, offset: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = if offset <= len { offset } else { 0 };
+    let to_read = len.saturating_sub(start).min(16 * 1024);
+    if to_read == 0 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(len - to_read)).ok()?;
+    let mut buf = Vec::with_capacity(to_read as usize);
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut fallback = None;
+    for raw_line in text.lines().rev() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(line);
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("error")
+            || lower.contains("fatal")
+            || lower.contains("failed")
+            || lower.contains("not found")
+            || lower.contains("permission denied")
+        {
+            return Some(truncate_diagnostic(line, 140));
+        }
+    }
+    fallback.map(|line| truncate_diagnostic(line, 140))
+}
+
+fn truncate_diagnostic(line: &str, max_chars: usize) -> String {
+    let trimmed = line.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{head}...")
+    }
+}
+
+fn wait_for_daemon_ready(
+    sock: &Path,
+    pid_file: &Path,
+    log_path: &Path,
+    log_offset: u64,
+    timeout: Duration,
+) -> Result<(), String> {
     let started = Instant::now();
     while started.elapsed() < timeout {
-        if sock.exists() {
-            return true;
+        if UnixStream::connect(sock).is_ok() {
+            return Ok(());
+        }
+        if started.elapsed() >= Duration::from_millis(300)
+            && read_pid_file(pid_file).is_some_and(|pid| !is_pid_alive(pid))
+            && !sock.exists()
+        {
+            let detail = extract_tail_error(log_path, log_offset)
+                .map(|d| format!("tailscaled exited: {d}"))
+                .unwrap_or_else(|| "tailscaled exited during startup".to_string());
+            return Err(detail);
         }
         thread::sleep(Duration::from_millis(100));
     }
-    sock.exists()
+    if UnixStream::connect(sock).is_ok() {
+        return Ok(());
+    }
+    let detail = extract_tail_error(log_path, log_offset)
+        .map(|d| format!("tailscaled socket not ready: {d}"))
+        .unwrap_or_else(|| "tailscaled socket did not become ready".to_string());
+    Err(detail)
 }
 
 fn has_uplink_network(paths: &StoragePaths) -> bool {
@@ -286,18 +380,35 @@ fn start_daemon(paths: &StoragePaths) -> Result<(), String> {
     if !Path::new(TAILSCALE_INIT).is_file() {
         return Err("S56tailscaled init script is missing".to_string());
     }
+    let sock = paths.tailscale_socket_file();
+    if is_daemon_running(paths) && UnixStream::connect(&sock).is_ok() {
+        return Ok(());
+    }
+    let log_path = daemon_log_file(paths);
+    let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let out = Command::new(TAILSCALE_INIT)
         .arg("start")
+        .env(FIREWALL_MODE_ENV.0, FIREWALL_MODE_ENV.1)
         .output()
         .map_err(|e| format!("failed to start tailscaled: {e}"))?;
     if !out.status.success() {
-        return Err("failed to start tailscaled service".to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "failed to start tailscaled service".to_string()
+        } else {
+            format!(
+                "failed to start tailscaled service: {}",
+                truncate_diagnostic(&stderr, 120)
+            )
+        });
     }
-    let sock = paths.tailscale_socket_file();
-    if !wait_for_socket(&sock, Duration::from_secs(4)) {
-        return Err("tailscaled socket did not become ready".to_string());
-    }
-    Ok(())
+    wait_for_daemon_ready(
+        &sock,
+        &paths.tailscale_pid_file(),
+        &log_path,
+        log_offset,
+        Duration::from_secs(5),
+    )
 }
 
 fn enable(paths: &StoragePaths) -> Result<TailscaleStatus, String> {
@@ -312,6 +423,7 @@ fn enable(paths: &StoragePaths) -> Result<TailscaleStatus, String> {
             &format!("--socket={}", sock.display()),
             "up",
             "--accept-dns=false",
+            "--netfilter-mode=off",
             "--timeout=3s",
         ])
         .output();
@@ -350,15 +462,21 @@ fn start_login(paths: &StoragePaths) -> Result<TailscaleStatus, String> {
 
     stop_pid_file(&paths.tailscale_login_pid_file());
     let sock = paths.tailscale_socket_file();
-    let child = Command::new(TAILSCALE_BIN)
+    let err_path = login_err_file(paths);
+    let _ = fs::create_dir_all(&paths.run_root);
+    let stderr_cfg = File::create(&err_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let mut child = Command::new(TAILSCALE_BIN)
         .args([
             &format!("--socket={}", sock.display()),
             "up",
             "--accept-dns=false",
+            "--netfilter-mode=off",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr_cfg)
         .spawn()
         .map_err(|e| format!("failed to launch tailscale up: {e}"))?;
     let _ = write_pid_file(&paths.tailscale_login_pid_file(), child.id());
@@ -366,11 +484,25 @@ fn start_login(paths: &StoragePaths) -> Result<TailscaleStatus, String> {
 
     let started = Instant::now();
     let mut latest = query_status(paths);
-    while started.elapsed() < Duration::from_secs(6) {
+    while started.elapsed() < Duration::from_secs(5) {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let _ = fs::remove_file(paths.tailscale_login_pid_file());
+                latest = query_status(paths);
+                if status.success() {
+                    break;
+                }
+                let detail = extract_tail_error(&err_path, 0)
+                    .unwrap_or_else(|| format!("tailscale up exited with status {status}"));
+                return Err(detail);
+            }
+            Ok(None) => {}
+            Err(_) => {}
+        }
         if !latest.auth_url.is_empty() || latest.connected {
             break;
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(400));
         latest = query_status(paths);
     }
     Ok(latest)
@@ -458,6 +590,43 @@ mod tests {
         assert!(is_enabled(&paths));
         set_enabled_flag(&paths, false).unwrap();
         assert!(!is_enabled(&paths));
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn extract_tail_error_reads_only_new_lines_and_prioritizes_errors() {
+        let paths = temp_paths("log-tail");
+        fs::create_dir_all(paths.logs_dir()).unwrap();
+        let log = daemon_log_file(&paths);
+        fs::write(&log, "old info\nold fatal error: ignored\n").unwrap();
+        let offset = fs::metadata(&log).unwrap().len();
+        assert_eq!(extract_tail_error(&log, offset), None);
+
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        use std::io::Write;
+        writeln!(
+            f,
+            "wgengine.NewUserspaceEngine error: router.Up: exec: \"iptables\": executable file not found"
+        )
+        .unwrap();
+        writeln!(f, "tailscaled: exiting").unwrap();
+
+        let msg = extract_tail_error(&log, offset).unwrap();
+        assert!(msg.contains("iptables"), "unexpected message: {msg}");
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn login_refusal_propagates_error_and_writes_companion_log() {
+        let paths = temp_paths("login-err");
+        fs::create_dir_all(paths.run_root.clone()).unwrap();
+        let err = cmd_tailscale(&paths, &["login".to_string()]).unwrap_err();
+        assert!(
+            err.contains("Connect Wi-Fi") || err.contains("Travel Mode"),
+            "unexpected err: {err}"
+        );
+        let logged = fs::read_to_string(paths.companion_log_file()).unwrap();
+        assert!(logged.contains(&err), "missing logged error in {logged}");
         let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }
 }
