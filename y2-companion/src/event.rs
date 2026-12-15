@@ -27,6 +27,7 @@ pub fn cmd_event(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
         }
         Some("wake") => {
             let st = time_gate::evaluate(paths, false);
+            crate::tailscale::ensure_running_if_enabled(paths);
             log_event(
                 paths,
                 "INFO",

@@ -60,12 +60,13 @@ struct SessionMeta {
     attempts_remaining: u8,
     expires_epoch: u64,
     message: String,
+    host_fingerprint: String,
 }
 
 impl SessionMeta {
     fn to_json(&self) -> String {
         format!(
-            "{{\"state\":\"{}\",\"mode\":\"{}\",\"url\":\"{}\",\"short_url\":\"{}\",\"code\":\"{}\",\"transport\":\"{}\",\"encrypted\":{},\"attempts_remaining\":{},\"expires_epoch\":{},\"message\":\"{}\"}}",
+            "{{\"state\":\"{}\",\"mode\":\"{}\",\"url\":\"{}\",\"short_url\":\"{}\",\"code\":\"{}\",\"transport\":\"{}\",\"encrypted\":{},\"attempts_remaining\":{},\"expires_epoch\":{},\"message\":\"{}\",\"host_fingerprint\":\"{}\"}}",
             json_escape(&self.state),
             json_escape(&self.mode),
             json_escape(&self.url),
@@ -76,6 +77,7 @@ impl SessionMeta {
             self.attempts_remaining,
             self.expires_epoch,
             json_escape(&self.message),
+            json_escape(&self.host_fingerprint),
         )
     }
 }
@@ -205,6 +207,11 @@ pub fn run_setup_server(
             "Tailscale WireGuard (Encrypted)".to_string()
         } else {
             "Local Wi-Fi (unencrypted)".to_string()
+        },
+        host_fingerprint: if opts.mode == "ssh" {
+            crate::ssh_net::host_key_fingerprint(paths)
+        } else {
+            String::new()
         },
     };
     write_session(paths, &session);
@@ -521,6 +528,7 @@ fn record_failed_attempt(
 fn save_ssh_key(paths: &StoragePaths, req: &HttpRequest) -> Result<String, String> {
     let raw = extract_field(req, "public_key");
     let key = validate_ssh_public_key(&raw)?;
+    crate::storage::ensure_dir_mode(&paths.ssh_authorized_keys_dir(), 0o700)?;
     let auth_file = paths.ssh_authorized_keys_file();
     let existing = fs::read_to_string(&auth_file).unwrap_or_default();
 
@@ -852,8 +860,16 @@ fn render_code_entry_html(session: &SessionMeta) -> String {
 fn render_ssh_html(_paths: &StoragePaths, session: &SessionMeta, token: &str) -> String {
     let banner = transport_banner_html(session);
     let esc_tok = html_escape(token);
+    let fp_html = if session.host_fingerprint.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p><small>Host key fingerprint: <code>{}</code></small></p>",
+            html_escape(&session.host_fingerprint)
+        )
+    };
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Y2Allen SSH Key Pairing</title><style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}}.banner{{padding:.6rem .8rem;border-radius:8px;margin-bottom:1rem;font-size:.9rem}}.ok{{background:#143d27;color:#9ff3c0}}.warn{{background:#47310f;color:#ffd58a}}textarea,button{{width:100%;padding:.75rem;margin:.5rem 0;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;box-sizing:border-box}}button{{background:#2e7cf6;border:0;font-weight:600;cursor:pointer}}</style></head><body><h1>SSH Public Key Pairing</h1>{banner}<p>Paste one OpenSSH public key (<code>ssh-ed25519</code> or <code>ssh-rsa</code>):</p><form method=\"post\" action=\"/api/save?t={esc_tok}\"><textarea name=\"public_key\" rows=\"4\" placeholder=\"ssh-ed25519 AAAA... user@host\" required></textarea><button type=\"submit\">Authorize Key</button></form></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Y2Allen SSH Key Pairing</title><style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}}.banner{{padding:.6rem .8rem;border-radius:8px;margin-bottom:1rem;font-size:.9rem}}.ok{{background:#143d27;color:#9ff3c0}}.warn{{background:#47310f;color:#ffd58a}}textarea,button{{width:100%;padding:.75rem;margin:.5rem 0;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;box-sizing:border-box}}button{{background:#2e7cf6;border:0;font-weight:600;cursor:pointer}}</style></head><body><h1>SSH Public Key Pairing</h1>{banner}{fp_html}<p>Paste one OpenSSH public key (<code>ssh-ed25519</code> or <code>ssh-rsa</code>):</p><form method=\"post\" action=\"/api/save?t={esc_tok}\"><textarea name=\"public_key\" rows=\"4\" placeholder=\"ssh-ed25519 AAAA... user@host\" required></textarea><button type=\"submit\">Authorize Key</button></form></body></html>"
     )
 }
 

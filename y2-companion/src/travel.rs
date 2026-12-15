@@ -12,6 +12,7 @@ use crate::storage::{
 pub struct TravelState {
     pub travel_mode: bool,
     pub prior_wifi_enabled: bool,
+    pub prior_tailscale_enabled: bool,
     pub auto_sync_cooldown_hours: u64,
 }
 
@@ -20,6 +21,7 @@ impl Default for TravelState {
         Self {
             travel_mode: false,
             prior_wifi_enabled: false,
+            prior_tailscale_enabled: false,
             auto_sync_cooldown_hours: 12,
         }
     }
@@ -28,8 +30,11 @@ impl Default for TravelState {
 impl TravelState {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"travel_mode\":{},\"prior_wifi_enabled\":{},\"auto_sync_cooldown_hours\":{}}}",
-            self.travel_mode, self.prior_wifi_enabled, self.auto_sync_cooldown_hours
+            "{{\"travel_mode\":{},\"prior_wifi_enabled\":{},\"prior_tailscale_enabled\":{},\"auto_sync_cooldown_hours\":{}}}",
+            self.travel_mode,
+            self.prior_wifi_enabled,
+            self.prior_tailscale_enabled,
+            self.auto_sync_cooldown_hours
         )
     }
 }
@@ -68,6 +73,7 @@ pub fn read_state(paths: &StoragePaths) -> TravelState {
     TravelState {
         travel_mode: json_get_bool(&raw, "travel_mode").unwrap_or(false),
         prior_wifi_enabled: json_get_bool(&raw, "prior_wifi_enabled").unwrap_or(false),
+        prior_tailscale_enabled: json_get_bool(&raw, "prior_tailscale_enabled").unwrap_or(false),
         auto_sync_cooldown_hours: json_get_u64(&raw, "auto_sync_cooldown_hours")
             .unwrap_or(12)
             .clamp(1, 168),
@@ -82,14 +88,16 @@ pub fn set_travel_mode(paths: &StoragePaths, enabled: bool) -> Result<TravelStat
         state.prior_wifi_enabled = fs::read_to_string(&wifi_enabled_path)
             .ok()
             .is_some_and(|v| v.trim() == "1");
+        state.prior_tailscale_enabled = crate::tailscale::is_enabled(paths);
     }
     state.travel_mode = enabled;
 
     let payload = format!(
-        "{{\"schema_version\":{},\"travel_mode\":{},\"prior_wifi_enabled\":{},\"setup_port\":{},\"auto_sync_cooldown_hours\":{}}}\n",
+        "{{\"schema_version\":{},\"travel_mode\":{},\"prior_wifi_enabled\":{},\"prior_tailscale_enabled\":{},\"setup_port\":{},\"auto_sync_cooldown_hours\":{}}}\n",
         DATA_SCHEMA_VERSION,
         state.travel_mode,
         state.prior_wifi_enabled,
+        state.prior_tailscale_enabled,
         SETUP_SERVER_PORT,
         state.auto_sync_cooldown_hours
     );
@@ -98,6 +106,15 @@ pub fn set_travel_mode(paths: &StoragePaths, enabled: bool) -> Result<TravelStat
     if fs::create_dir_all(&paths.run_root).is_ok() {
         let rt_payload = format!("{{\"travel_mode\":{}}}\n", state.travel_mode);
         let _ = write_atomic(&paths.travel_mode_file(), rt_payload.as_bytes(), 0o644);
+    }
+
+    if enabled {
+        crate::tailscale::stop_daemon(paths);
+        if crate::storage::read_pid_file(&paths.ssh_net_pid_file()).is_some() {
+            crate::ssh_net::disable(paths);
+        }
+    } else if state.prior_tailscale_enabled {
+        crate::tailscale::ensure_running_if_enabled(paths);
     }
 
     log_event(

@@ -146,10 +146,17 @@ for link in /usr/bin/y2-gifts /usr/bin/y2-backup /usr/bin/y2-restore; do
     debugfs -R "stat ${link}" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: symlink"
 done
 debugfs -R "stat /usr/sbin/y2-update-core" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
-for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/profile.d/y2allen-tz.sh; do
+for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/init.d/S56tailscaled /etc/profile.d/y2allen-tz.sh; do
     debugfs -R "stat ${m3file}" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
 done
 (debugfs -R "stat /usr/bin/crontab" "${OUT_ART}/Y2ROOT.img" >/dev/null 2>&1 || debugfs -R "stat /usr/sbin/crond" "${OUT_ART}/Y2ROOT.img" >/dev/null 2>&1)
+
+echo "==> Verifying Milestone 4 & 5 Tailscale and SSH binaries"
+debugfs -R "stat /usr/sbin/tailscale.combined" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
+debugfs -R "stat /usr/sbin/tailscaled" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: symlink"
+debugfs -R "stat /usr/bin/tailscale" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: symlink"
+debugfs -R "stat /usr/sbin/dropbear" "${OUT_ART}/Y2ROOT.img" | grep -q "Type: regular"
+qemu-arm -cpu cortex-a7 "${TARGET}/usr/bin/tailscale" --version
 
 echo "==> Verifying Milestone 3 kernel CONFIG_TUN=y and MTP exclusions"
 grep -q "^CONFIG_TUN=y$" /work/upstream/Y2Linux/out/y2-build/kernel/.config

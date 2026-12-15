@@ -52,6 +52,8 @@ pub fn run_migrate(paths: &StoragePaths) -> Result<MigrateResult, String> {
         paths.gifts_drops_dir(),
         paths.gifts_vault_skins_dir(),
         paths.tailscale_dir(),
+        paths.ssh_dir(),
+        paths.ssh_host_keys_dir(),
         paths.ssh_authorized_keys_dir(),
     ] {
         ensure_dir_mode(&dir, 0o700)?;

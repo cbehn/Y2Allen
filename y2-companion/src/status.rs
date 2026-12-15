@@ -5,11 +5,12 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::probe::{probe_with_fallback, read_flat_toml, read_subwave_stations};
-use crate::setup_server::query_ipv4_interfaces;
+use crate::ssh_net;
 use crate::storage::{
     json_escape, json_get_bool, json_get_str, json_get_u64, StoragePaths, DATA_SCHEMA_VERSION,
     SETUP_SERVER_PORT,
 };
+use crate::tailscale;
 use crate::time_gate;
 use crate::travel;
 
@@ -63,15 +64,8 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
     let wifi_ssid = json_get_str(&net_raw, "ssid").unwrap_or_default();
     let wifi_ip = json_get_str(&net_raw, "ip").unwrap_or_default();
 
-    let ifaces = query_ipv4_interfaces();
-    let ts_ip = ifaces
-        .iter()
-        .find(|(iface, _)| iface == "tailscale0")
-        .map(|(_, ip)| ip.to_string())
-        .unwrap_or_default();
-    let ts_installed =
-        Path::new("/usr/bin/tailscale").exists() || Path::new("/usr/sbin/tailscaled").exists();
-    let ts_connected = !ts_ip.is_empty();
+    let ts = tailscale::query_status(paths);
+    let ssh = ssh_net::query_status(paths);
 
     let power_raw = fs::read_to_string(paths.power_status_file()).unwrap_or_default();
     let battery_percent = json_get_u64(&power_raw, "percent")
@@ -94,7 +88,7 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
         &nav_cfg.fallback_url,
         "/rest/ping.view?f=json&v=1.16.1&c=y2allen",
         probe_services && online,
-        ts_connected,
+        ts.connected,
         travel_state.travel_mode,
     );
     let abs_state = classify_service_state(
@@ -102,7 +96,7 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
         &abs_cfg.fallback_url,
         "/api/libraries",
         probe_services && online,
-        ts_connected,
+        ts.connected,
         travel_state.travel_mode,
     );
     let subwave_state = classify_service_state(
@@ -110,18 +104,17 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
         &first_station.fallback_url,
         "/listen.pls",
         probe_services && online,
-        ts_connected,
+        ts.connected,
         travel_state.travel_mode,
     );
 
     format!(
-        "{{\"wifi\":{{\"state\":\"{}\",\"ssid\":\"{}\",\"ip\":\"{}\"}},\"tailscale\":{{\"installed\":{},\"connected\":{},\"ip\":\"{}\"}},\"travel_mode\":{},\"power\":{{\"battery_percent\":{},\"charging_state\":\"{}\",\"usb_mode\":\"{}\"}},\"clock\":{},\"storage\":{},\"services\":{{\"navidrome\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"audiobookshelf\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"subwave\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"station_count\":{}}}}}}}",
+        "{{\"wifi\":{{\"state\":\"{}\",\"ssid\":\"{}\",\"ip\":\"{}\"}},\"tailscale\":{},\"ssh\":{},\"travel_mode\":{},\"power\":{{\"battery_percent\":{},\"charging_state\":\"{}\",\"usb_mode\":\"{}\"}},\"clock\":{},\"storage\":{},\"services\":{{\"navidrome\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"audiobookshelf\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"subwave\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"station_count\":{}}}}}}}",
         json_escape(&wifi_state),
         json_escape(&wifi_ssid),
         json_escape(&wifi_ip),
-        ts_installed,
-        ts_connected,
-        json_escape(&ts_ip),
+        ts.to_json(),
+        ssh.to_json(),
         travel_state.travel_mode,
         battery_percent,
         json_escape(&charging_state),

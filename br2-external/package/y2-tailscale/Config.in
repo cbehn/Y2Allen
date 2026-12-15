@@ -1,0 +1,7 @@
+config BR2_PACKAGE_Y2_TAILSCALE
+	bool "y2-tailscale (stripped tailscale.combined multicall binary)"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_GO
+	help
+	  Stripped static tailscale.combined multicall binary symlinked as
+	  /usr/sbin/tailscaled and /usr/bin/tailscale.

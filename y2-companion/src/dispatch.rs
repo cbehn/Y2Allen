@@ -22,6 +22,8 @@ pub enum Command {
     Travel,
     Event,
     Logs,
+    Tailscale,
+    Ssh,
 }
 
 /// Extract the lowercase applet basename from `argv[0]`.
@@ -56,6 +58,8 @@ pub fn resolve(args: &[String]) -> Result<(Command, &[String]), String> {
             Some("travel") => Ok((Command::Travel, &rest[1..])),
             Some("event") => Ok((Command::Event, &rest[1..])),
             Some("logs") => Ok((Command::Logs, &rest[1..])),
+            Some("tailscale") => Ok((Command::Tailscale, &rest[1..])),
+            Some("ssh") => Ok((Command::Ssh, &rest[1..])),
             Some(unknown) => Err(format!("unknown subcommand: {unknown}")),
         },
     }
@@ -90,6 +94,8 @@ pub fn run_with_paths(args: &[String], paths: &StoragePaths) -> Result<(), Strin
         Command::Travel => crate::travel::cmd_travel(paths, sub_args),
         Command::Event => crate::event::cmd_event(paths, sub_args),
         Command::Logs => crate::logging::cmd_logs(paths, sub_args),
+        Command::Tailscale => crate::tailscale::cmd_tailscale(paths, sub_args),
+        Command::Ssh => crate::ssh_net::cmd_ssh(paths, sub_args),
     }
 }
 
@@ -113,6 +119,8 @@ Commands:
   event        Handle event-driven triggers (wall-charge, wake, ntp-sync)
   time-status  Evaluate NTP/RTC time-validity gate and POSIX TZ
   logs         Rotate or inspect bounded /data/logs/ storage
+  tailscale    Manage native Tailscale daemon and QR login
+  ssh          Manage toggleable key-only network SSH
   backup       Create a Y2DATA config/state snapshot (v1.1+)
   restore      Restore a Y2DATA snapshot (v1.1+)
   migrate      Initialize or migrate Y2DATA schemas

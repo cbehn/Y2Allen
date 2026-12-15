@@ -146,16 +146,59 @@ impl StoragePaths {
         self.data_root.join("tailscale")
     }
 
+    pub fn tailscale_enabled_file(&self) -> PathBuf {
+        self.tailscale_dir().join("enabled")
+    }
+
+    pub fn tailscale_pid_file(&self) -> PathBuf {
+        self.run_root.join("tailscaled.pid")
+    }
+
+    pub fn tailscale_login_pid_file(&self) -> PathBuf {
+        self.run_root.join("tailscale-login.pid")
+    }
+
+    pub fn tailscale_socket_file(&self) -> PathBuf {
+        env::var_os("Y2_TAILSCALE_SOCKET")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/run/tailscale/tailscaled.sock"))
+    }
+
     pub fn boot_dir(&self) -> PathBuf {
         self.data_root.join("boot")
     }
 
+    pub fn ssh_dir(&self) -> PathBuf {
+        self.data_root.join("ssh")
+    }
+
+    pub fn ssh_net_config_file(&self) -> PathBuf {
+        self.ssh_dir().join("net_config.json")
+    }
+
+    pub fn ssh_host_keys_dir(&self) -> PathBuf {
+        self.ssh_dir().join("host-keys")
+    }
+
     pub fn ssh_authorized_keys_dir(&self) -> PathBuf {
-        self.data_root.join("ssh").join("authorized_keys.d")
+        self.ssh_dir().join("authorized_keys.d")
     }
 
     pub fn ssh_authorized_keys_file(&self) -> PathBuf {
         self.ssh_authorized_keys_dir().join("authorized_keys")
+    }
+
+    pub fn ssh_net_pid_file(&self) -> PathBuf {
+        self.run_root.join("dropbear-net.pid")
+    }
+
+    pub fn ssh_net_watch_pid_file(&self) -> PathBuf {
+        self.run_root.join("ssh-net-watch.pid")
+    }
+
+    pub fn ssh_net_state_file(&self) -> PathBuf {
+        self.run_root.join("ssh-net.json")
     }
 
     pub fn activity_lock_file(&self) -> PathBuf {
@@ -295,6 +338,68 @@ pub fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Read a numeric PID from a pidfile if present and valid.
+pub fn read_pid_file(path: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(path).ok()?;
+    let pid: u32 = raw.trim().parse().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+/// Write a PID atomically to a pidfile.
+pub fn write_pid_file(path: &Path, pid: u32) -> Result<(), String> {
+    write_atomic(path, format!("{pid}\n").as_bytes(), 0o644)
+}
+
+/// Return true if `pid` exists and is not a Linux zombie process.
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let stat_path = PathBuf::from(format!("/proc/{pid}/stat"));
+    if let Ok(stat) = fs::read_to_string(&stat_path) {
+        if let Some(after_comm) = stat.rfind(") ") {
+            if stat.get(after_comm + 2..after_comm + 3) == Some("Z") {
+                return false;
+            }
+        }
+    }
+    // SAFETY: `kill(pid, 0)` only probes process existence without sending a signal.
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM => alive
+}
+
+/// Send SIGTERM (then SIGKILL if needed) to the process in `path`, and remove the pidfile.
+pub fn stop_pid_file(path: &Path) {
+    if let Some(pid) = read_pid_file(path) {
+        if is_pid_alive(pid) {
+            // SAFETY: `pid > 0` and was read from our own service pidfile.
+            unsafe {
+                let _ = kill(pid as i32, 15);
+            }
+            for _ in 0..20 {
+                if !is_pid_alive(pid) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if is_pid_alive(pid) {
+                // SAFETY: escalate to SIGKILL only if SIGTERM did not exit in 1s.
+                unsafe {
+                    let _ = kill(pid as i32, 9);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
 /// Escape a string for inclusion in a JSON string literal (without outer quotes).
 pub fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -372,6 +477,63 @@ pub fn json_get_u64(json: &str, key: &str) -> Option<u64> {
         .ok()
         .filter(|v| *v >= 0.0)
         .map(|v| v as u64)
+}
+
+/// Extract the balanced `{ ... }` slice for `key`, respecting string literals.
+pub fn json_get_object_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let raw = json_get_raw_value(json, key)?;
+    extract_balanced_block(raw, b'{', b'}')
+}
+
+/// Extract string elements from a JSON string array value for `key`.
+pub fn json_get_string_array(json: &str, key: &str) -> Vec<String> {
+    let Some(raw) = json_get_raw_value(json, key) else {
+        return Vec::new();
+    };
+    let Some(arr) = extract_balanced_block(raw, b'[', b']') else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let bytes = arr.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            if let Some((val, next_idx)) = parse_json_string(arr, i) {
+                out.push(val);
+                i = next_idx;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn extract_balanced_block(raw: &str, open: u8, close: u8) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.first().copied() != Some(open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            if let Some((_, next_idx)) = parse_json_string(raw, i) {
+                i = next_idx;
+                continue;
+            }
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(&raw[..=i]);
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn json_get_raw_value<'a>(json: &'a str, key: &str) -> Option<&'a str> {

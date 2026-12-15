@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_Y2ALLEN_PATH/package/y2-companion/Config.in"
+source "$BR2_EXTERNAL_Y2ALLEN_PATH/package/y2-tailscale/Config.in"
