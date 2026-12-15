@@ -70,6 +70,7 @@ pub fn run_migrate(paths: &StoragePaths) -> Result<MigrateResult, String> {
     if !cron_file.exists() {
         write_atomic(&cron_file, DEFAULT_CRONTAB.as_bytes(), 0o600)?;
     }
+    let _ = crate::navidrome_config::ensure_default_config_if_missing(paths);
 
     let state_file = paths.state_file();
     let travel_mode = if !state_file.exists() {

@@ -61,7 +61,13 @@ fn handle_wall_charge(paths: &StoragePaths) -> Result<(), String> {
 
     // Cooldown check persisted on Y2DATA.
     let now = unix_now_secs();
-    let cooldown_secs = travel_state.auto_sync_cooldown_hours.saturating_mul(3600);
+    let nav_cfg = crate::navidrome_config::NavidromeConfig::load(paths);
+    let cooldown_hours = if nav_cfg.is_configured() {
+        nav_cfg.cooldown_hours
+    } else {
+        travel_state.auto_sync_cooldown_hours
+    };
+    let cooldown_secs = cooldown_hours.saturating_mul(3600);
     let auto_file = paths.automation_state_file();
     let last_charge_sync = fs::read_to_string(&auto_file)
         .ok()
@@ -73,18 +79,25 @@ fn handle_wall_charge(paths: &StoragePaths) -> Result<(), String> {
         return Ok(());
     }
 
-    let Ok(_activity) = ActivityLease::acquire(paths, "NetworkTransfer") else {
-        println!("{{\"event\":\"wall-charge\",\"skipped\":true,\"reason\":\"sleep_in_progress\"}}");
-        return Ok(());
-    };
-    let Ok(_sync_lock) = SyncLock::try_acquire(paths) else {
-        println!("{{\"event\":\"wall-charge\",\"skipped\":true,\"reason\":\"sync_busy\"}}");
-        return Ok(());
-    };
-    let _sd_write = SdWriteLease::acquire(600).ok();
+    {
+        let Ok(_activity) = ActivityLease::acquire(paths, "NetworkTransfer") else {
+            println!(
+                "{{\"event\":\"wall-charge\",\"skipped\":true,\"reason\":\"sleep_in_progress\"}}"
+            );
+            return Ok(());
+        };
+        let Ok(_sync_lock) = SyncLock::try_acquire(paths) else {
+            println!("{{\"event\":\"wall-charge\",\"skipped\":true,\"reason\":\"sync_busy\"}}");
+            return Ok(());
+        };
+        let _sd_write = SdWriteLease::acquire(600).ok();
 
-    let payload = format!("{{\"last_wall_charge_epoch\":{now}}}\n");
-    write_atomic(&auto_file, payload.as_bytes(), 0o600)?;
+        let payload = format!("{{\"last_wall_charge_epoch\":{now}}}\n");
+        write_atomic(&auto_file, payload.as_bytes(), 0o600)?;
+    }
+
+    let _ = crate::navidrome_sync::run_auto_wall_charge(paths);
+
     log_event(
         paths,
         "INFO",

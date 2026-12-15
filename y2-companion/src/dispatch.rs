@@ -11,6 +11,7 @@ pub enum Command {
     Version,
     Help,
     Sync,
+    Navidrome,
     Gifts,
     Setup,
     Backup,
@@ -47,6 +48,7 @@ pub fn resolve(args: &[String]) -> Result<(Command, &[String]), String> {
             Some("--version" | "-V" | "version") => Ok((Command::Version, &rest[1..])),
             Some("--help" | "-h" | "help") | None => Ok((Command::Help, &[])),
             Some("sync") => Ok((Command::Sync, &rest[1..])),
+            Some("navidrome") => Ok((Command::Navidrome, &rest[1..])),
             Some("gifts") => Ok((Command::Gifts, &rest[1..])),
             Some("setup" | "pair") => Ok((Command::Setup, &rest[1..])),
             Some("backup") => Ok((Command::Backup, &rest[1..])),
@@ -82,7 +84,8 @@ pub fn run_with_paths(args: &[String], paths: &StoragePaths) -> Result<(), Strin
             print_help();
             Ok(())
         }
-        Command::Sync => commands::sync(sub_args),
+        Command::Sync => commands::sync_with_paths(paths, sub_args),
+        Command::Navidrome => crate::navidrome_sync::cmd_navidrome(paths, sub_args),
         Command::Gifts => commands::gifts(sub_args),
         Command::Setup => crate::setup_server::cmd_setup(paths, sub_args),
         Command::Backup => commands::backup(sub_args),
@@ -112,6 +115,7 @@ Usage:
 
 Commands:
   sync         Sync Navidrome music or Audiobookshelf podcasts
+  navidrome    Inspect status, settings, plan, or start/cancel Navidrome sync
   gifts        Check, dry-run test, or fetch surprise drops
   setup        Run SSH key pairing or Home Lab Setup HTTP server
   cron         List, toggle, or execute /data/cron/root jobs

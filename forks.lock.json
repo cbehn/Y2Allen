@@ -2,11 +2,11 @@
   "Y2Linux": {
     "repo": "cbehn/Y2Linux",
     "branch": "y2allen",
-    "commit": "b1b4fe10fc2e2dec1b9bea1724a44ed448160107"
+    "commit": "0eeffba350d74bc0f5aaee214d7ed0a9143e9840"
   },
   "Y2Reborn": {
     "repo": "cbehn/Y2Reborn",
     "branch": "y2allen",
-    "commit": "cdae271d7cac4bb5f8ac55834ddd727ea4696546"
+    "commit": "2c4ed76023d781998df3734b50255c443233815d"
   }
 }

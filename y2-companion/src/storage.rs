@@ -122,6 +122,44 @@ impl StoragePaths {
         self.data_root.join("navidrome").join("config.toml")
     }
 
+    pub fn navidrome_state_file(&self) -> PathBuf {
+        self.data_root.join("navidrome").join("sync_state.json")
+    }
+
+    pub fn navidrome_scrobble_queue_file(&self) -> PathBuf {
+        self.data_root.join("navidrome").join("scrobbles.jsonl")
+    }
+
+    pub fn navidrome_star_queue_file(&self) -> PathBuf {
+        self.data_root.join("navidrome").join("star_queue.json")
+    }
+
+    pub fn navidrome_pending_gift_file(&self) -> PathBuf {
+        self.data_root
+            .join("navidrome")
+            .join("pending_gift_queue.json")
+    }
+
+    pub fn navidrome_last_sync_file(&self) -> PathBuf {
+        self.data_root.join("navidrome").join("last_sync.json")
+    }
+
+    pub fn navidrome_progress_file(&self) -> PathBuf {
+        self.run_root.join("navidrome-sync.json")
+    }
+
+    pub fn navidrome_sync_pid_file(&self) -> PathBuf {
+        self.run_root.join("navidrome-sync.pid")
+    }
+
+    pub fn reborn_play_stats_file(&self) -> PathBuf {
+        self.data_root.join("state").join("play-stats.json")
+    }
+
+    pub fn gift_index_file(&self) -> PathBuf {
+        self.gifts_dir().join("gift_index.json")
+    }
+
     pub fn subwave_config_file(&self) -> PathBuf {
         self.data_root.join("subwave").join("config.toml")
     }

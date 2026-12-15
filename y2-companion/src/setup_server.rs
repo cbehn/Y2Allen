@@ -451,13 +451,89 @@ fn handle_connection(
             let service = extract_field(&req, "service");
             let url = extract_field(&req, "url");
             let fallback = extract_field(&req, "fallback_url");
-            let suffix = match service.as_str() {
-                "navidrome" => "/rest/ping.view?f=json&v=1.16.1&c=y2allen",
-                "subwave" => "/listen.pls",
-                "audiobookshelf" => "/api/libraries",
-                _ => "",
+            let username = extract_field(&req, "username");
+            let password = extract_field(&req, "password");
+            let outcome = if service == "navidrome" {
+                let stored = crate::navidrome_config::NavidromeConfig::load(paths);
+                let effective_user = if username.trim().is_empty() {
+                    stored.username.clone()
+                } else {
+                    username.trim().to_string()
+                };
+                let effective_pass = if password.is_empty() {
+                    stored.password.clone()
+                } else {
+                    password
+                };
+                if !effective_user.is_empty() && !effective_pass.is_empty() {
+                    let test_cfg = crate::navidrome_config::NavidromeConfig {
+                        url: url.clone(),
+                        fallback_url: fallback.clone(),
+                        username: effective_user,
+                        password: effective_pass,
+                        ..stored
+                    };
+                    let mut client =
+                        crate::navidrome_client::NavidromeClient::new(&test_cfg, session.encrypted);
+                    match client.ping() {
+                        Ok(()) => crate::probe::ProbeOutcome {
+                            state: "Online",
+                            used_url: client.active_url().to_string(),
+                            http_code: 200,
+                            detail: "Authenticated OpenSubsonic OK".to_string(),
+                        },
+                        Err(crate::navidrome_client::ClientError::AuthFailed(m)) => {
+                            crate::probe::ProbeOutcome {
+                                state: "Auth Failed",
+                                used_url: url,
+                                http_code: 401,
+                                detail: m,
+                            }
+                        }
+                        Err(crate::navidrome_client::ClientError::AuthProxyBlocked(m)) => {
+                            crate::probe::ProbeOutcome {
+                                state: "Auth / Proxy Blocked",
+                                used_url: url,
+                                http_code: 302,
+                                detail: m,
+                            }
+                        }
+                        Err(crate::navidrome_client::ClientError::ServerUnreachable(m)) => {
+                            crate::probe::ProbeOutcome {
+                                state: if !session.encrypted && url.contains(".homeport.fyi") {
+                                    "Tailscale Off"
+                                } else {
+                                    "Offline"
+                                },
+                                used_url: url,
+                                http_code: 0,
+                                detail: m,
+                            }
+                        }
+                        Err(err) => crate::probe::ProbeOutcome {
+                            state: "Offline",
+                            used_url: url,
+                            http_code: 0,
+                            detail: err.message().to_string(),
+                        },
+                    }
+                } else {
+                    probe_with_fallback(
+                        &url,
+                        &fallback,
+                        "/rest/ping.view?f=json&v=1.16.1&c=y2allen",
+                        4,
+                        session.encrypted,
+                    )
+                }
+            } else {
+                let suffix = match service.as_str() {
+                    "subwave" => "/listen.pls",
+                    "audiobookshelf" => "/api/libraries",
+                    _ => "",
+                };
+                probe_with_fallback(&url, &fallback, suffix, 4, session.encrypted)
             };
-            let outcome = probe_with_fallback(&url, &fallback, suffix, 4, session.encrypted);
             let resp = format!(
                 "{{\"state\":\"{}\",\"http_code\":{},\"detail\":\"{}\",\"used_url\":\"{}\"}}",
                 json_escape(outcome.state),
@@ -918,7 +994,7 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
         <button type=\"button\" class=\"test\" onclick=\"probe('audiobookshelf','abs_url','abs_fallback_url','abs_res')\">Test Connection</button><div id=\"abs_res\"></div>\
         </fieldset>\
         <button type=\"submit\">Save &amp; Close</button></form>\
-        <script>async function probe(svc,u,fb,out){{const el=document.getElementById(out);el.textContent='Testing...';const r=await fetch('/api/test?t={esc_tok}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{service:svc,url:document.querySelector('[name='+u+']').value,fallback_url:document.querySelector('[name='+fb+']').value}})}});const j=await r.json();el.textContent=j.state+' ('+j.detail+')';}}</script>\
+        <script>async function probe(svc,u,fb,out){{const el=document.getElementById(out);el.textContent='Testing...';const body={{service:svc,url:document.querySelector('[name='+u+']').value,fallback_url:document.querySelector('[name='+fb+']').value}};if(svc==='navidrome'){{body.username=document.querySelector('[name=navidrome_username]').value;body.password=document.querySelector('[name=navidrome_password]').value;}}const r=await fetch('/api/test?t={esc_tok}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});const j=await r.json();el.textContent=j.state+' ('+j.detail+')';}}</script>\
         </body></html>",
         html_escape(&nav.url),
         html_escape(&nav.fallback_url),

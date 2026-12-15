@@ -1,17 +1,11 @@
-//! Remaining scaffold command handlers (`sync`, `gifts`, `backup`, `restore`).
+//! Command handlers (`sync`, `gifts`, `backup`, `restore`).
 
-use crate::storage;
+use crate::storage::{self, StoragePaths};
 
 /// Run `sync` subcommands (`navidrome`, `podcasts`).
-pub fn sync(args: &[String]) -> Result<(), String> {
+pub fn sync_with_paths(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("navidrome") => {
-            println!(
-                "y2-companion sync navidrome: scaffold ready (target={})",
-                storage::SD_MUSIC_DIR
-            );
-            Ok(())
-        }
+        Some("navidrome") => crate::navidrome_sync::cmd_sync_navidrome(paths, &args[1..]),
         Some("podcasts") => {
             println!(
                 "y2-companion sync podcasts: scaffold ready (v1.1+ target={})",
