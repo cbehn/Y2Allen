@@ -23,3 +23,8 @@ The initial `release/0.1.3` (`0.1.3.0`) workflow runs failed in two jobs (`Warm 
 - Keep all `y2-companion` unit tests independent of host `/sbin/ip`, `/usr/bin/tailscale`, `/etc/init.d/*`, or network interfaces.
 - Keep `apt-get` steps isolated to `ubuntu.sources` so third-party runner repositories cannot break release builds.
 - `Verify ARM ELF ABI and Y2ROOT contents` in `.github/workflows/release-build.yml` checks `/etc/init.d/S56tailscaled` and `TS_DEBUG_FIREWALL_MODE=nftables` in `rootfs.ext4` so cached Buildroot runs cannot regress Tailscale startup without `iptables`.
+
+## Cross-Release Base Caching (`warm-base-cache.yml`)
+
+- **Why `release/0.1.X` previously rebuilt everything (~35 min):** GitHub Actions scopes `actions/cache` by branch — a branch can only read caches from itself or the default branch (`main`). Because `release-build.yml` only ran on `release/**`, sibling branches like `release/0.1.3` could not read `y2-br2-base`, `y2-kernel`, `y2-prepare`, or `make-4.4.1` saved by `release/0.1.2`.
+- **Solution:** [.github/workflows/warm-base-cache.yml](../.github/workflows/warm-base-cache.yml) runs on `main` (on relevant path pushes, every 5 days to prevent 7-day cache eviction, and via `workflow_dispatch`). Its fast `check` job (~20s, `lookup-only: true`) skips building whenever all five base cache keys already exist on `main`, and only runs the heavy `warm` job when a base input actually changed or was evicted. Every future `release/0.1.X` branch automatically inherits these caches from `main` and resumes via `--resume buildroot` (~4–6 min instead of ~35 min).

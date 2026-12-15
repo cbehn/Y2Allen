@@ -36,6 +36,7 @@ Custom firmware, companion daemon, and curation tooling for the **Innioasis Y2**
 ## GitHub Actions CI & Release Pipeline
 
 - **`.github/workflows/ci.yml`** runs on `main`, `release/**`, and pull requests: validates shell scripts, `forks.lock.json`, formatting, clippy, unit tests, and ARMv7 cross-build + `qemu-arm` execution for `y2-companion`.
+- **`.github/workflows/warm-base-cache.yml`** runs on `main` (on base-input changes, every 5 days, and `workflow_dispatch`): keeps `make-4.4.1`, `y2-prepare`, `y2-br2-dl`, `y2-kernel`, `y2-br2-base`, and `ccache` warm on `main` so every new `release/<M.m.p>` branch inherits them instead of rebuilding Buildroot from scratch.
 - **`.github/workflows/release-build.yml`** runs on **`release/<M.m.p>`** pushes (e.g., `release/0.1.0`) and `workflow_dispatch`: pins fork commits from [forks.lock.json](forks.lock.json), auto-increments the 4th build digit (`0.1.0.0`, `0.1.0.1`, ...), builds `BOOTIMG.img`, `RECOVERY.img`, and `Y2ROOT.img`, verifies `check_elf.py` and `debugfs` invariants, signs `manifest.sig` + `releases.json`/`releases.sig` using write-only GitHub Actions Secrets, verifies with ARMv7 `y2-update-core`, and publishes the GitHub Release (`0.1.0.0`). See [docs/CI_AND_RELEASE_NOTES.md](docs/CI_AND_RELEASE_NOTES.md) for CI hardening notes and incident postmortems.
 - **Manual / Local Fallback Signing & Publishing:** You can also sign and publish locally from `~/.config/y2allen/keys/` via [publish-ota.sh](scripts/publish-ota.sh):
   ```sh

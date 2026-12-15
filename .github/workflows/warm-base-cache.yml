@@ -1,0 +1,335 @@
+name: Warm Base Caches
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'forks.lock.json'
+      - 'br2-external/configs/**'
+      - 'br2-external/package/y2-tailscale/**'
+      - '.github/workflows/warm-base-cache.yml'
+  schedule:
+    # Touch/refresh main base caches every 5 days (before GitHub's 7-day unused eviction).
+    - cron: '0 9 */5 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-base-cache
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Base Caches on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      needs_warm: ${{ steps.decide.outputs.needs_warm }}
+      y2linux_repo: ${{ steps.pins.outputs.y2linux_repo }}
+      y2linux_ref: ${{ steps.pins.outputs.y2linux_ref }}
+      y2reborn_repo: ${{ steps.pins.outputs.y2reborn_repo }}
+      y2reborn_ref: ${{ steps.pins.outputs.y2reborn_ref }}
+      kernel_hash: ${{ steps.kernel-key.outputs.hash }}
+
+    steps:
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
+
+      - name: Read fork pins from forks.lock.json
+        id: pins
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          lock = json.loads(open("forks.lock.json").read())
+          print(f"y2linux_repo={lock['Y2Linux']['repo']}")
+          print(f"y2linux_ref={lock['Y2Linux']['commit']}")
+          print(f"y2reborn_repo={lock['Y2Reborn']['repo']}")
+          print(f"y2reborn_ref={lock['Y2Reborn']['commit']}")
+          PY
+
+      - name: Checkout Y2Linux fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pins.outputs.y2linux_repo }}
+          ref: ${{ steps.pins.outputs.y2linux_ref }}
+          path: upstream/Y2Linux
+          fetch-depth: 1
+
+      - name: Compute kernel inputs hash
+        id: kernel-key
+        working-directory: upstream/Y2Linux
+        run: |
+          HASH="$(python3 -c "from pathlib import Path; from tools.production.build import kernel_inputs_hash; print(kernel_inputs_hash(Path('.')))")"
+          echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
+          echo "Kernel inputs hash: ${HASH}"
+
+      - name: Check GNU Make 4.4.1 cache
+        id: cache-make
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/make-4.4.1
+          key: make-4.4.1-ubuntu2404
+          lookup-only: true
+
+      - name: Check locked Y2Linux downloads and APKs cache
+        id: cache-prepare
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            upstream/Y2Linux/.cache/downloads
+            upstream/Y2Linux/.cache/apks
+          key: y2-prepare-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json') }}
+          lookup-only: true
+
+      - name: Check Buildroot downloads cache
+        id: cache-br2-dl
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream/Y2Linux/.cache/buildroot-dl
+          key: y2-br2-dl-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment') }}
+          lookup-only: true
+
+      - name: Check kernel build stage cache
+        id: cache-kernel
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            upstream/Y2Linux/out/y2-build/kernel
+            upstream/Y2Linux/out/y2-build/y2-observer
+            upstream/Y2Linux/out/y2-build/kernel-source-commit
+            upstream/Y2Linux/out/y2-build/kernel-inputs.sha256
+          key: y2-kernel-${{ steps.kernel-key.outputs.hash }}
+          lookup-only: true
+
+      - name: Check Buildroot base cache
+        id: cache-br2-base
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream/Y2Linux/out/y2-build/buildroot
+          key: y2-br2-base-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment', 'br2-external/configs/busybox-y2allen.fragment') }}
+          lookup-only: true
+
+      - name: Decide whether base caches need warming
+        id: decide
+        env:
+          HIT_MAKE: ${{ steps.cache-make.outputs.cache-hit == 'true' }}
+          HIT_PREPARE: ${{ steps.cache-prepare.outputs.cache-hit == 'true' }}
+          HIT_DL: ${{ steps.cache-br2-dl.outputs.cache-hit == 'true' }}
+          HIT_KERNEL: ${{ steps.cache-kernel.outputs.cache-hit == 'true' }}
+          HIT_BASE: ${{ steps.cache-br2-base.outputs.cache-hit == 'true' }}
+        run: |
+          echo "make=${HIT_MAKE} prepare=${HIT_PREPARE} br2-dl=${HIT_DL} kernel=${HIT_KERNEL} br2-base=${HIT_BASE}"
+          if [ "${HIT_MAKE}" != "true" ] || [ "${HIT_PREPARE}" != "true" ] || [ "${HIT_DL}" != "true" ] || [ "${HIT_KERNEL}" != "true" ] || [ "${HIT_BASE}" != "true" ]; then
+            echo "needs_warm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "All base caches already warm on main — skipping build."
+            echo "needs_warm=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  warm:
+    name: Build & Save Base Caches
+    needs: check
+    if: needs.check.outputs.needs_warm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift
+          df -h
+
+      - name: Checkout Y2Allen
+        uses: actions/checkout@v4
+
+      - name: Checkout Y2Linux fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.y2linux_repo }}
+          ref: ${{ needs.check.outputs.y2linux_ref }}
+          path: upstream/Y2Linux
+          fetch-depth: 0
+
+      - name: Checkout Y2Reborn fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.y2reborn_repo }}
+          ref: ${{ needs.check.outputs.y2reborn_ref }}
+          path: upstream/Y2Reborn
+          fetch-depth: 0
+
+      - name: Install Buildroot & Y2Linux host dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
+          else
+            (sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d 2>/dev/null || true) | xargs -0 -r sudo rm -f
+          fi
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+            android-sdk-libsparse-utils \
+            bc \
+            binutils \
+            bison \
+            bubblewrap \
+            build-essential \
+            bzip2 \
+            ca-certificates \
+            cpio \
+            curl \
+            diffutils \
+            e2fsprogs \
+            file \
+            findutils \
+            flex \
+            gawk \
+            gcc-arm-linux-gnueabihf \
+            git \
+            gzip \
+            libc6-armhf-cross \
+            libc6-dev-armhf-cross \
+            libgcc-s1-armhf-cross \
+            libsodium-dev \
+            libsodium23 \
+            libssl-dev \
+            make \
+            patch \
+            perl \
+            pkg-config \
+            python3 \
+            python3-pyelftools \
+            qemu-user \
+            rsync \
+            tar \
+            unzip \
+            util-linux \
+            wget \
+            xz-utils \
+            zlib1g-dev \
+            zstd
+
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Cache GNU Make 4.4.1
+        id: cache-make
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/make-4.4.1
+          key: make-4.4.1-ubuntu2404
+
+      - name: Build GNU Make 4.4.1 if not cached
+        if: steps.cache-make.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz -o /tmp/make-4.4.1.tar.gz
+          echo "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  /tmp/make-4.4.1.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/make-4.4.1.tar.gz -C /tmp
+          cd /tmp/make-4.4.1
+          ./configure --prefix="$HOME/.local/make-4.4.1"
+          make -j"$(nproc)"
+          make install
+          rm -rf /tmp/make-4.4.1 /tmp/make-4.4.1.tar.gz
+
+      - name: Cache locked Y2Linux downloads and APKs
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/.cache/downloads
+            upstream/Y2Linux/.cache/apks
+          key: y2-prepare-${{ hashFiles('upstream/Y2Linux/tools/build/inputs.lock.json', 'upstream/Y2Linux/tools/build/connectivity-host.lock.json', 'upstream/Y2Linux/buildroot/inputs.lock.json') }}
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: upstream/Y2Linux/.cache/buildroot-dl
+          key: y2-br2-dl-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment') }}
+          restore-keys: |
+            y2-br2-dl-
+
+      - name: Cache kernel build stage
+        id: cache-kernel
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/Y2Linux/out/y2-build/kernel
+            upstream/Y2Linux/out/y2-build/y2-observer
+            upstream/Y2Linux/out/y2-build/kernel-source-commit
+            upstream/Y2Linux/out/y2-build/kernel-inputs.sha256
+          key: y2-kernel-${{ needs.check.outputs.kernel_hash }}
+
+      - name: Restore Buildroot base cache
+        id: cache-br2-base
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream/Y2Linux/out/y2-build/buildroot
+          key: y2-br2-base-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment', 'br2-external/configs/busybox-y2allen.fragment') }}
+
+      - name: Cache Buildroot ccache
+        uses: actions/cache@v4
+        with:
+          path: upstream/Y2Linux/.cache/ccache
+          key: release-ccache-main-${{ github.sha }}
+          restore-keys: |
+            release-ccache-main-
+            release-ccache-
+
+      - name: Activate GNU Make 4.4.1 and Rust 1.99.0
+        run: |
+          echo "$HOME/.local/make-4.4.1/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/make-4.4.1/bin/make" --version
+          rustup toolchain install 1.99.0 --profile minimal \
+            --target armv7-unknown-linux-gnueabihf \
+            -c rustfmt -c clippy
+          rustup default 1.99.0
+          mkdir -p "$HOME/.cargo/bin"
+          if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            ln -sf "$(command -v cargo)" "$HOME/.cargo/bin/cargo"
+          fi
+
+      - name: Prepare locked Y2Linux sources and buildroot environment
+        working-directory: upstream/Y2Linux
+        run: |
+          python3 -m tools.production.prepare
+
+      - name: Build Y2Linux + Y2Allen base stages (--public)
+        working-directory: upstream/Y2Linux
+        env:
+          Y2_EXTRA_BR2_EXTERNAL: ${{ github.workspace }}/br2-external
+          Y2_BR2_CONFIG_FRAGMENT: ${{ github.workspace }}/br2-external/configs/y2allen.fragment
+          CCACHE_MAXSIZE: 2G
+          KERNEL_HASH: ${{ needs.check.outputs.kernel_hash }}
+        run: |
+          if [ -f "out/y2-build/kernel-inputs.sha256" ] \
+            && [ "$(cat out/y2-build/kernel-inputs.sha256)" = "${KERNEL_HASH}" ] \
+            && [ -x "out/y2-build/y2-observer" ] \
+            && [ -d "out/y2-build/kernel" ]; then
+            echo "Kernel cache hit — resuming from buildroot stage"
+            python3 tools/production/build.py --output out/y2-build --public --resume buildroot
+          elif [ -f "out/y2-build/buildroot/.config" ]; then
+            echo "Buildroot base cache hit — resuming from kernel stage"
+            python3 tools/production/build.py --output out/y2-build --public --resume kernel
+          else
+            echo "No kernel/buildroot cache hit — running clean build"
+            rm -rf out/y2-build
+            python3 tools/production/build.py --output out/y2-build --public
+          fi
+
+      - name: Strip transient dirs from Buildroot base cache
+        if: steps.cache-br2-base.outputs.cache-hit != 'true'
+        working-directory: upstream/Y2Linux/out/y2-build/buildroot
+        run: |
+          rm -rf images target build/reborn-* build/y2-platform-* build/y2-companion-*
+
+      - name: Save Buildroot base cache
+        if: steps.cache-br2-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: upstream/Y2Linux/out/y2-build/buildroot
+          key: y2-br2-base-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment', 'br2-external/configs/busybox-y2allen.fragment') }}
