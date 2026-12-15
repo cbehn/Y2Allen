@@ -2,29 +2,111 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RESUME_ARGS=()
-if [ "$#" -ge 1 ]; then
-    RESUME_ARGS=("$@")
-fi
+MODE="auto"
+RESUME_STAGE=""
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/build-baseline.sh [options]
+
+Build the Y2Linux + Y2Allen public baseline image and verify ARM ELFs & rootfs.
+
+Options:
+  (default)             Smart incremental resume (--resume buildroot when cached
+                        and kernel inputs are unchanged; --resume kernel if only
+                        kernel inputs changed; full clean build otherwise)
+  --clean               Wipe out/y2-build and run a full scratch build
+  --resume <stage>      Force build.py --resume <kernel|buildroot|artifacts>
+  -h, --help            Show this help
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --clean)
+            MODE="clean"
+            shift
+            ;;
+        --resume)
+            if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+                echo "ERROR: --resume requires a stage (kernel, buildroot, or artifacts)" >&2
+                exit 2
+            fi
+            MODE="resume"
+            RESUME_STAGE="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+SECONDS=0
 
 # Keep macOS Finder metadata out of upstream git trees (build.py refuses dirty trees).
 find "${ROOT_DIR}/upstream/Y2Linux" "${ROOT_DIR}/upstream/Y2Reborn" -name .DS_Store -delete 2>/dev/null || true
 
 "${ROOT_DIR}/scripts/dev-shell.sh" bash -euo pipefail -c '
+MODE="$1"
+RESUME_STAGE="$2"
 cd /work/upstream/Y2Linux
 find /work/upstream/Y2Linux /work/upstream/Y2Reborn -name .DS_Store -delete 2>/dev/null || true
-
-if [ "${1:-}" != "--resume" ]; then
-    rm -rf out/y2-build
-fi
 
 if [ ! -f .cache/sources/linux-6.18/Makefile ]; then
     echo "==> Preparing locked Y2Linux build environment and sources"
     python3 -m tools.production.prepare
 fi
 
-echo "==> Running Y2Linux production baseline build (--public)"
-python3 tools/production/build.py --output out/y2-build --public "$@"
+BUILD_ARGS=(--output out/y2-build --public)
+if [ "${MODE}" = "clean" ]; then
+    echo "==> Build mode: clean scratch build (wiping out/y2-build)"
+    rm -rf out/y2-build
+elif [ "${MODE}" = "resume" ]; then
+    echo "==> Build mode: explicit resume (--resume ${RESUME_STAGE})"
+    BUILD_ARGS+=(--resume "${RESUME_STAGE}")
+else
+    if [ -f out/y2-build/buildroot/.config ] \
+        && [ -d out/y2-build/kernel ] \
+        && [ -f out/y2-build/y2-observer ]; then
+        AUTO_STAGE="$(python3 - <<'\''PY'\''
+import subprocess
+from pathlib import Path
+from tools.production.build import kernel_inputs_hash, PROJECT
+
+out = PROJECT / "out/y2-build"
+k_hash = kernel_inputs_hash(PROJECT, "HEAD")
+k_file = out / "kernel-inputs.sha256"
+c_file = out / "kernel-source-commit"
+
+match = False
+if k_file.is_file() and k_file.read_text().strip() == k_hash:
+    match = True
+elif c_file.is_file():
+    try:
+        match = (kernel_inputs_hash(PROJECT, c_file.read_text().strip()) == k_hash)
+    except subprocess.CalledProcessError:
+        match = False
+
+print("buildroot" if match else "kernel")
+PY
+)"
+        echo "==> Build mode: smart incremental (--resume ${AUTO_STAGE})"
+        BUILD_ARGS+=(--resume "${AUTO_STAGE}")
+    else
+        echo "==> Build mode: initial clean build (no cached Buildroot workspace)"
+        rm -rf out/y2-build
+    fi
+fi
+
+echo "==> Running Y2Linux production baseline build"
+python3 tools/production/build.py "${BUILD_ARGS[@]}"
 
 TARGET="/work/upstream/Y2Linux/out/y2-build/buildroot/target"
 ROOTFS="/work/upstream/Y2Linux/out/y2-build/buildroot/images/rootfs.ext4"
@@ -77,5 +159,7 @@ if echo "${TRUST_JSON}" | grep -q "platform-v1-"; then
 fi
 
 ls -lh "${OUT_ART}"
-echo "==> Baseline build & verification PASSED"
-' -- ${RESUME_ARGS[@]+"${RESUME_ARGS[@]}"}
+' _ "${MODE}" "${RESUME_STAGE}"
+
+ELAPSED="${SECONDS}"
+echo "==> Baseline build & verification PASSED in $((ELAPSED / 60))m $((ELAPSED % 60))s"

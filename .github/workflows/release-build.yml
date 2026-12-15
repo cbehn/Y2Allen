@@ -376,6 +376,14 @@ jobs:
           restore-keys: |
             y2-br2-dl-
 
+      - name: Compute kernel inputs hash
+        id: kernel-key
+        working-directory: upstream/Y2Linux
+        run: |
+          HASH="$(python3 -c "from pathlib import Path; from tools.production.build import kernel_inputs_hash; print(kernel_inputs_hash(Path('.')))")"
+          echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
+          echo "Kernel inputs hash: ${HASH}"
+
       - name: Cache kernel build stage
         id: cache-kernel
         uses: actions/cache@v4
@@ -384,7 +392,15 @@ jobs:
             upstream/Y2Linux/out/y2-build/kernel
             upstream/Y2Linux/out/y2-build/y2-observer
             upstream/Y2Linux/out/y2-build/kernel-source-commit
-          key: y2-kernel-${{ needs.plan.outputs.y2linux_ref }}
+            upstream/Y2Linux/out/y2-build/kernel-inputs.sha256
+          key: y2-kernel-${{ steps.kernel-key.outputs.hash }}
+
+      - name: Restore Buildroot base cache
+        id: cache-br2-base
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream/Y2Linux/out/y2-build/buildroot
+          key: y2-br2-base-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment', 'br2-external/configs/busybox-y2allen.fragment') }}
 
       - name: Cache Buildroot ccache
         uses: actions/cache@v4
@@ -419,15 +435,19 @@ jobs:
           Y2_EXTRA_BR2_EXTERNAL: ${{ github.workspace }}/br2-external
           Y2_BR2_CONFIG_FRAGMENT: ${{ github.workspace }}/br2-external/configs/y2allen.fragment
           CCACHE_MAXSIZE: 2G
+          KERNEL_HASH: ${{ steps.kernel-key.outputs.hash }}
         run: |
-          HEAD_COMMIT="$(git rev-parse HEAD)"
-          if [ -f "out/y2-build/kernel-source-commit" ] \
-            && [ "$(cat out/y2-build/kernel-source-commit)" = "${HEAD_COMMIT}" ] \
+          if [ -f "out/y2-build/kernel-inputs.sha256" ] \
+            && [ "$(cat out/y2-build/kernel-inputs.sha256)" = "${KERNEL_HASH}" ] \
             && [ -x "out/y2-build/y2-observer" ] \
             && [ -d "out/y2-build/kernel" ]; then
             echo "Kernel cache hit — resuming from buildroot stage"
             python3 tools/production/build.py --output out/y2-build --public --resume buildroot
+          elif [ -f "out/y2-build/buildroot/.config" ]; then
+            echo "Buildroot base cache hit — resuming from kernel stage"
+            python3 tools/production/build.py --output out/y2-build --public --resume kernel
           else
+            echo "No kernel/buildroot cache hit — running clean build"
             rm -rf out/y2-build
             python3 tools/production/build.py --output out/y2-build --public
           fi
@@ -435,7 +455,8 @@ jobs:
       - name: Verify ARM ELF ABI and Y2ROOT contents
         working-directory: upstream/Y2Linux
         run: |
-          python3 tools/production/check_elf.py out/y2-build/buildroot/target
+          TARGET="out/y2-build/buildroot/target"
+          python3 tools/production/check_elf.py "${TARGET}"
 
           ROOTFS="out/y2-build/buildroot/images/rootfs.ext4"
           debugfs -R "stat /usr/sbin/y2-companion" "${ROOTFS}" | grep -q "Type: regular"
@@ -443,6 +464,14 @@ jobs:
             debugfs -R "stat ${link}" "${ROOTFS}" | grep -q "Type: symlink"
           done
           debugfs -R "stat /usr/sbin/y2-update-core" "${ROOTFS}" | grep -q "Type: regular"
+          for m3file in /etc/init.d/S03y2-companion /etc/init.d/S55crond /etc/profile.d/y2allen-tz.sh; do
+            debugfs -R "stat ${m3file}" "${ROOTFS}" | grep -q "Type: regular"
+          done
+          (debugfs -R "stat /usr/bin/crontab" "${ROOTFS}" >/dev/null 2>&1 || debugfs -R "stat /usr/sbin/crond" "${ROOTFS}" >/dev/null 2>&1)
+
+          grep -q "^CONFIG_TUN=y$" out/y2-build/kernel/.config
+          strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.gift_vault"
+          strings "${TARGET}/usr/sbin/umtprd" | grep -q "\.staging"
 
           CHANNEL_JSON="$(debugfs -R "cat /etc/y2linux/update-channel.json" "${ROOTFS}")"
           echo "${CHANNEL_JSON}" | grep -q "cbehn/Y2Allen"
@@ -533,6 +562,19 @@ jobs:
           name: y2allen-ota-verifier-${{ needs.plan.outputs.safe_tag }}-${{ github.run_number }}
           path: artifacts/verifier/ota-verifier.tar.gz
           retention-days: 3
+
+      - name: Strip transient dirs from Buildroot base cache
+        if: steps.cache-br2-base.outputs.cache-hit != 'true'
+        working-directory: upstream/Y2Linux/out/y2-build/buildroot
+        run: |
+          rm -rf images target build/reborn-* build/y2-platform-* build/y2-companion-*
+
+      - name: Save Buildroot base cache
+        if: steps.cache-br2-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: upstream/Y2Linux/out/y2-build/buildroot
+          key: y2-br2-base-${{ hashFiles('upstream/Y2Linux/buildroot/inputs.lock.json', 'upstream/Y2Linux/tools/production/modernize_buildroot.py', 'upstream/Y2Linux/tools/production/ffmpeg9.py', 'upstream/Y2Linux/buildroot/configs/y2_production_defconfig', 'br2-external/configs/y2allen.fragment', 'br2-external/configs/busybox-y2allen.fragment') }}
 
   sign:
     name: Sign & Verify OTA
