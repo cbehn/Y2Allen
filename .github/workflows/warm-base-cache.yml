@@ -58,6 +58,14 @@ jobs:
           path: upstream/Y2Linux
           fetch-depth: 1
 
+      - name: Checkout Y2Reborn fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pins.outputs.y2reborn_repo }}
+          ref: ${{ steps.pins.outputs.y2reborn_ref }}
+          path: upstream/Y2Reborn
+          fetch-depth: 1
+
       - name: Compute kernel inputs hash
         id: kernel-key
         working-directory: upstream/Y2Linux
