@@ -243,7 +243,8 @@ pub fn matches_gift_entry(
     None
 }
 
-/// Load local Y2Reborn play counts keyed by normalized `artist|album|title`.
+/// Load local Y2Reborn play counts keyed by track file path (`songs` map in `play-stats.json`)
+/// or normalized `artist|album|title` fallback.
 pub fn load_local_play_stats(paths: &StoragePaths) -> BTreeMap<String, u64> {
     let mut map = BTreeMap::new();
     let Ok(raw) = fs::read_to_string(paths.reborn_play_stats_file()) else {
@@ -252,6 +253,14 @@ pub fn load_local_play_stats(paths: &StoragePaths) -> BTreeMap<String, u64> {
     let Ok(JsonValue::Object(root)) = JsonValue::parse(&raw) else {
         return map;
     };
+    if let Some(songs_obj) = root.get("songs").and_then(JsonValue::as_object) {
+        for (path, stat) in songs_obj {
+            let count = stat.get_u64("plays").unwrap_or(0);
+            if count > 0 && !path.is_empty() {
+                *map.entry(path.clone()).or_insert(0) += count;
+            }
+        }
+    }
     if let Some(JsonValue::Array(entries)) = root.get("tracks") {
         for item in entries {
             let count = item.get_u64("plays").unwrap_or(0);
@@ -574,9 +583,14 @@ pub fn compute_plan(
             normalize_meta(&tr.album),
             normalize_meta(&tr.title)
         );
+        let path_plays = existing
+            .and_then(|r| local_plays.get(&r.local_path).copied())
+            .unwrap_or(0);
+        let meta_plays = local_plays.get(&local_key).copied().unwrap_or(0);
         let combined_plays = tr
             .play_count
-            .saturating_add(local_plays.get(&local_key).copied().unwrap_or(0));
+            .saturating_add(path_plays)
+            .saturating_add(meta_plays);
 
         let was_tier1 =
             existing.is_some_and(|r| r.tier == "tier1" && Path::new(&r.local_path).exists());
@@ -1322,6 +1336,98 @@ mod tests {
         assert_eq!(forced_plan.gift_dedup_count, 1);
         assert_eq!(forced_plan.add_count, 1);
 
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn local_play_stats_reads_reborn_songs_map_and_boosts_tier1() {
+        let paths = temp_paths("playstats");
+        let track_path = paths.sd_music_dir().join("Artist/Album/01 Hit.flac");
+        fs::create_dir_all(track_path.parent().unwrap()).unwrap();
+        fs::write(&track_path, vec![0u8; 200]).unwrap();
+        fs::create_dir_all(paths.reborn_play_stats_file().parent().unwrap()).unwrap();
+        fs::write(
+            paths.reborn_play_stats_file(),
+            format!(
+                "{{\"seq\":12,\"songs\":{{\"{}\":{{\"plays\":7,\"last\":12}}}}}}\n",
+                track_path.display()
+            ),
+        )
+        .unwrap();
+
+        let local_plays = load_local_play_stats(&paths);
+        assert_eq!(
+            local_plays
+                .get(track_path.to_string_lossy().as_ref())
+                .copied(),
+            Some(7)
+        );
+
+        let cfg = NavidromeConfig {
+            tier1_percent: 50,
+            auto_downgrade_evict: true,
+            ..Default::default()
+        };
+        let mut budget = StorageBudget::compute(
+            MIN_BUFFER_BYTES + 400,
+            MIN_BUFFER_BYTES + 200,
+            0,
+            0,
+            200,
+            0,
+            0,
+            200,
+            &cfg,
+            true,
+        );
+        budget.music_pool_bytes = 400;
+        budget.tier1_target_bytes = 200;
+        budget.tier1_hwm_bytes = 220;
+        budget.tier2_target_bytes = 200;
+
+        let state = SyncState {
+            version: 1,
+            tracks: vec![SyncedTrackRecord {
+                id: "t1".into(),
+                title: "Hit".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                duration: 180,
+                size: 200,
+                bit_rate: 900,
+                suffix: "flac".into(),
+                local_path: track_path.display().to_string(),
+                local_bytes: 50,
+                tier: "tier2".into(),
+                pinned: false,
+                starred: false,
+                play_count: 0,
+                mbid: String::new(),
+                updated_epoch: 0,
+            }],
+            ..Default::default()
+        };
+
+        let catalog = vec![mk_track("t1", "Hit", "Album", 200, 180, 0, false)];
+        let plan = compute_plan(
+            &paths,
+            &cfg,
+            &budget,
+            &state,
+            &catalog,
+            &[],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[],
+            &local_plays,
+            None,
+            TranscodeCodec::Opus(192),
+            SyncMode::Normal,
+        );
+        assert_eq!(
+            plan.upgrade_count, 1,
+            "local play-stats should promote Tier 2 track into Tier 1"
+        );
         let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }
 }

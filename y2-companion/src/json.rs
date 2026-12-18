@@ -68,6 +68,13 @@ impl JsonValue {
     pub fn get_array(&self, key: &str) -> Option<&[JsonValue]> {
         self.get(key).and_then(JsonValue::as_array)
     }
+
+    pub fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
+        match self {
+            JsonValue::Object(map) => Some(map),
+            _ => None,
+        }
+    }
 }
 
 struct Parser<'a> {

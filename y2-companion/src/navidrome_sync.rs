@@ -1245,21 +1245,30 @@ fn flush_offline_queues(
         }
         let _ = save_star_queue(paths, &remaining_stars);
 
-        // Diff local Favorites.m3u8 against known_remote_stars from previous sync.
-        let fav_file = paths
-            .sd_music_dir()
-            .join("Playlists")
-            .join("Favorites.m3u8");
-        if fav_file.exists() {
-            if let Ok(raw) = fs::read_to_string(&fav_file) {
-                let playlists_dir = paths.sd_music_dir().join("Playlists");
-                let mut local_fav_ids = BTreeSet::new();
+        // Diff local Favorites.m3u8 (under /media/sd/Music/Playlists or /media/sd/Playlists)
+        // against known_remote_stars from previous sync.
+        let fav_candidates = [
+            paths
+                .sd_music_dir()
+                .join("Playlists")
+                .join("Favorites.m3u8"),
+            paths.sd_root.join("Playlists").join("Favorites.m3u8"),
+        ];
+        if fav_candidates.iter().any(|p| p.exists()) {
+            let mut local_fav_ids = BTreeSet::new();
+            for fav_file in &fav_candidates {
+                let Ok(raw) = fs::read_to_string(fav_file) else {
+                    continue;
+                };
+                let Some(playlists_dir) = fav_file.parent() else {
+                    continue;
+                };
                 for line in raw.lines() {
                     let trimmed = line.trim();
                     if trimmed.is_empty() || trimmed.starts_with('#') {
                         continue;
                     }
-                    let abs = resolve_m3u_entry_path(&playlists_dir, trimmed);
+                    let abs = resolve_m3u_entry_path(playlists_dir, trimmed);
                     if let Some(rec) = state.tracks.iter().find(|r| r.local_path == abs) {
                         local_fav_ids.insert(rec.id.clone());
                     } else if is_gift_path(paths, &abs) {
@@ -1275,17 +1284,16 @@ fn flush_offline_queues(
                         }
                     }
                 }
-                let prev_known: BTreeSet<String> =
-                    state.known_remote_stars.iter().cloned().collect();
-                for tid in &local_fav_ids {
-                    if !prev_known.contains(tid) && client.set_star(tid, true).is_ok() {
-                        remote_stars.insert(tid.clone());
-                    }
+            }
+            let prev_known: BTreeSet<String> = state.known_remote_stars.iter().cloned().collect();
+            for tid in &local_fav_ids {
+                if !prev_known.contains(tid) && client.set_star(tid, true).is_ok() {
+                    remote_stars.insert(tid.clone());
                 }
-                for tid in &prev_known {
-                    if !local_fav_ids.contains(tid) && client.set_star(tid, false).is_ok() {
-                        remote_stars.remove(tid);
-                    }
+            }
+            for tid in &prev_known {
+                if !local_fav_ids.contains(tid) && client.set_star(tid, false).is_ok() {
+                    remote_stars.remove(tid);
                 }
             }
         }
@@ -1371,13 +1379,15 @@ fn resolve_m3u_entry_path(playlists_dir: &Path, entry: &str) -> String {
 
 fn format_m3u_relative(playlists_dir: &Path, sd_root: &Path, target: &str) -> String {
     let target_p = Path::new(target);
-    if let Ok(rel) = target_p.strip_prefix(sd_root.join("Music")) {
-        return format!("../{}", rel.display());
-    }
     if let Ok(rel) = target_p.strip_prefix(sd_root) {
+        if playlists_dir == sd_root.join("Playlists") {
+            return format!("../{}", rel.display());
+        }
+        if let Ok(music_rel) = target_p.strip_prefix(sd_root.join("Music")) {
+            return format!("../{}", music_rel.display());
+        }
         return format!("../../{}", rel.display());
     }
-    let _ = playlists_dir;
     target.to_string()
 }
 
@@ -1440,9 +1450,32 @@ fn write_playlists_m3u8(
         let fav_path = playlists_dir.join("Favorites.m3u8");
         let content = format!("{}\n", lines.join("\n"));
         let _ = write_atomic(&fav_path, content.as_bytes(), 0o644);
+
+        let root_playlists_dir = paths.sd_root.join("Playlists");
+        let root_fav_path = root_playlists_dir.join("Favorites.m3u8");
+        if root_fav_path.exists() {
+            let mut root_lines = vec!["#EXTM3U".to_string()];
+            for tid in starred_songs {
+                if let Some(abs_path) = id_to_path.get(tid) {
+                    root_lines.push(format_m3u_relative(
+                        &root_playlists_dir,
+                        &paths.sd_root,
+                        abs_path,
+                    ));
+                }
+            }
+            let root_content = format!("{}\n", root_lines.join("\n"));
+            let _ = write_atomic(&root_fav_path, root_content.as_bytes(), 0o644);
+        }
     }
 
     out
+}
+
+fn parse_active_playback_path(raw: &str) -> Option<String> {
+    json_get_str(raw, "track_path")
+        .or_else(|| json_get_str(raw, "path"))
+        .filter(|p| !p.is_empty())
 }
 
 fn query_active_playback_path() -> Option<String> {
@@ -1454,16 +1487,14 @@ fn query_active_playback_path() -> Option<String> {
         return None;
     }
     let out = Command::new(rebornctl)
-        .args(["audio", "--json"])
+        .args(["status", "--json"])
         .output()
         .ok()?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    json_get_str(&text, "path")
-        .or_else(|| json_get_str(&text, "track_path"))
-        .filter(|p| !p.is_empty())
+    parse_active_playback_path(&text)
 }
 
 fn trigger_reborn_rescan() {
@@ -1750,6 +1781,49 @@ auto_downgrade_evict = true\n";
         assert!(fs::read_to_string(&curl_log)
             .unwrap()
             .contains("scrobble.view"));
+
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn active_playback_status_and_sd_root_favorites_m3u8_are_supported() {
+        let status = r#"{"healthy":true,"playback":{"state":"Playing","track_id":42,"track_path":"/media/sd/Music/Artist/Album/01 Song.flac"}}"#;
+        assert_eq!(
+            parse_active_playback_path(status).as_deref(),
+            Some("/media/sd/Music/Artist/Album/01 Song.flac")
+        );
+        assert_eq!(
+            parse_active_playback_path(r#"{"playback":{"track_path":null}}"#),
+            None
+        );
+
+        let paths = temp_paths("favroot");
+        let root_pl = paths.sd_root.join("Playlists");
+        fs::create_dir_all(&root_pl).unwrap();
+        let track_abs = paths.sd_music_dir().join("Artist/Album/01 Song.flac");
+        fs::create_dir_all(track_abs.parent().unwrap()).unwrap();
+        fs::write(&track_abs, b"flac").unwrap();
+        write_atomic(
+            &root_pl.join("Favorites.m3u8"),
+            b"#EXTM3U\n../Music/Artist/Album/01 Song.flac\n",
+            0o644,
+        )
+        .unwrap();
+
+        let resolved = resolve_m3u_entry_path(&root_pl, "../Music/Artist/Album/01 Song.flac");
+        assert_eq!(resolved, track_abs.display().to_string());
+
+        let mut starred = BTreeSet::new();
+        starred.insert("tr1".to_string());
+        let mut id_to_path = BTreeMap::new();
+        id_to_path.insert("tr1".to_string(), track_abs.display().to_string());
+        write_playlists_m3u8(&paths, &[], &BTreeSet::new(), &starred, &id_to_path, true);
+
+        let music_fav =
+            fs::read_to_string(paths.sd_music_dir().join("Playlists/Favorites.m3u8")).unwrap();
+        let root_fav = fs::read_to_string(root_pl.join("Favorites.m3u8")).unwrap();
+        assert!(music_fav.contains("../Artist/Album/01 Song.flac"));
+        assert!(root_fav.contains("../Music/Artist/Album/01 Song.flac"));
 
         let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }

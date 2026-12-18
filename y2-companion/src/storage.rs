@@ -153,7 +153,10 @@ impl StoragePaths {
     }
 
     pub fn reborn_play_stats_file(&self) -> PathBuf {
-        self.data_root.join("state").join("play-stats.json")
+        self.data_root
+            .join("reborn")
+            .join("state")
+            .join("play-stats.json")
     }
 
     pub fn gift_index_file(&self) -> PathBuf {
