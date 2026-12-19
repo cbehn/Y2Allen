@@ -491,23 +491,46 @@ fn build_status_with_failure(
 /// Full atomic sync execution (`y2-companion sync navidrome`).
 pub fn execute_sync(paths: &StoragePaths, mode: SyncMode, dry_run: bool) -> Result<(), String> {
     if travel::read_state(paths).travel_mode {
-        return Err("Travel / Offline Mode is enabled".to_string());
+        return finish_with_error(
+            paths,
+            mode,
+            "server_unreachable",
+            "Travel / Offline Mode is enabled",
+            dry_run,
+        );
     }
     let mut cfg = NavidromeConfig::load(paths);
     if !cfg.is_configured() {
-        return Err("Navidrome is not configured".to_string());
+        return finish_with_error(
+            paths,
+            mode,
+            "auth_proxy_blocked",
+            "Navidrome is not configured",
+            dry_run,
+        );
     }
     if mode == SyncMode::EnableAuto && !dry_run {
-        NavidromeConfig::update_key(paths, "auto_downgrade_evict", "true")?;
+        if let Err(err) = NavidromeConfig::update_key(paths, "auto_downgrade_evict", "true") {
+            return finish_with_error(paths, mode, "api_error", &err, dry_run);
+        }
         cfg.auto_downgrade_evict = true;
     }
 
-    let _activity = ActivityLease::acquire(paths, "NetworkTransfer")?;
-    let _sync_lock = SyncLock::try_acquire(paths)?;
+    let _activity = match ActivityLease::acquire(paths, "NetworkTransfer") {
+        Ok(lease) => lease,
+        Err(err) => return finish_with_error(paths, mode, "api_error", &err, dry_run),
+    };
+    let _sync_lock = match SyncLock::try_acquire(paths) {
+        Ok(lock) => lock,
+        Err(err) => return finish_with_error(paths, mode, "api_error", &err, dry_run),
+    };
     let mut _sd_lease = if dry_run {
         None
     } else {
-        Some(SdWriteLease::acquire(600)?)
+        match SdWriteLease::acquire(600) {
+            Ok(lease) => Some(lease),
+            Err(err) => return finish_with_error(paths, mode, "storage_low", &err, dry_run),
+        }
     };
     let mut lease_acquired_at = Instant::now();
 

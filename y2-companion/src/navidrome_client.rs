@@ -282,36 +282,70 @@ impl NavidromeClient {
 
     pub fn fetch_playlists(&self) -> Result<Vec<RemotePlaylist>, ClientError> {
         let list_json = self.request_json("/rest/getPlaylists.view", &[])?;
-        let mut out = Vec::new();
         let Some(entries) = list_json
             .get("subsonic-response")
             .and_then(|r| r.get("playlists"))
             .and_then(|p| p.get_array("playlist"))
         else {
-            return Ok(out);
+            return Ok(Vec::new());
         };
 
-        for pl in entries {
-            let Some(id) = pl.get_str("id") else {
-                continue;
-            };
-            let name = pl.get_str("name").unwrap_or(id).to_string();
-            let detail = self.request_json("/rest/getPlaylist.view", &[("id", id)])?;
-            let track_ids = detail
-                .get("subsonic-response")
-                .and_then(|r| r.get("playlist"))
-                .and_then(|p| p.get_array("entry"))
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|t| t.get_str("id").map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            out.push(RemotePlaylist {
-                id: id.to_string(),
-                name,
-                track_ids,
-            });
+        let metas: Vec<(String, String)> = entries
+            .iter()
+            .filter_map(|pl| {
+                let id = pl.get_str("id")?;
+                let name = pl.get_str("name").unwrap_or(id).to_string();
+                Some((id.to_string(), name))
+            })
+            .collect();
+        if metas.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Fetch playlist entries concurrently (up to 4 workers) to keep multi-playlist sync fast.
+        let worker_count = metas.len().min(4);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let results: std::sync::Mutex<Vec<(usize, Result<RemotePlaylist, ClientError>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(metas.len()));
+
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some((id, name)) = metas.get(idx) else {
+                        break;
+                    };
+                    let res = self
+                        .request_json("/rest/getPlaylist.view", &[("id", id.as_str())])
+                        .map(|detail| {
+                            let track_ids = detail
+                                .get("subsonic-response")
+                                .and_then(|r| r.get("playlist"))
+                                .and_then(|p| p.get_array("entry"))
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|t| t.get_str("id").map(ToString::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            RemotePlaylist {
+                                id: id.clone(),
+                                name: name.clone(),
+                                track_ids,
+                            }
+                        });
+                    if let Ok(mut guard) = results.lock() {
+                        guard.push((idx, res));
+                    }
+                });
+            }
+        });
+
+        let mut collected = results.into_inner().unwrap_or_default();
+        collected.sort_by_key(|(idx, _)| *idx);
+        let mut out = Vec::with_capacity(collected.len());
+        for (_, item) in collected {
+            out.push(item?);
         }
         Ok(out)
     }
@@ -357,6 +391,12 @@ impl NavidromeClient {
                         recent_rank.insert(id.to_string(), idx);
                     }
                 }
+            }
+        }
+
+        if let Ok(fast_tracks) = self.fetch_catalog_via_search3(&recent_rank) {
+            if !fast_tracks.is_empty() {
+                return Ok(fast_tracks);
             }
         }
 
@@ -435,6 +475,74 @@ impl NavidromeClient {
                 break;
             }
             offset += albums.len();
+        }
+        Ok(tracks)
+    }
+
+    /// Fast OpenSubsonic catalog fetch via paginated `search3.view` (500 songs per HTTP request).
+    fn fetch_catalog_via_search3(
+        &self,
+        recent_rank: &BTreeMap<String, usize>,
+    ) -> Result<Vec<RemoteTrack>, ClientError> {
+        let mut tracks = Vec::new();
+        let mut seen_ids = BTreeSet::new();
+        let mut offset = 0usize;
+        let page_size = 500usize;
+        loop {
+            let offset_str = offset.to_string();
+            let size_str = page_size.to_string();
+            let resp = self.request_json(
+                "/rest/search3.view",
+                &[
+                    ("query", ""),
+                    ("artistCount", "0"),
+                    ("albumCount", "0"),
+                    ("songCount", &size_str),
+                    ("songOffset", &offset_str),
+                ],
+            )?;
+            let songs = resp
+                .get("subsonic-response")
+                .and_then(|r| r.get("searchResult3"))
+                .and_then(|s| s.get_array("song"))
+                .unwrap_or(&[]);
+            if songs.is_empty() {
+                break;
+            }
+            for s in songs {
+                let Some(id) = s.get_str("id") else {
+                    continue;
+                };
+                if !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+                let alb_id = s.get_str("albumId").unwrap_or_default().to_string();
+                let recency = *recent_rank.get(&alb_id).unwrap_or(&(usize::MAX / 2));
+                tracks.push(RemoteTrack {
+                    id: id.to_string(),
+                    title: s.get_str("title").unwrap_or("Unknown Title").to_string(),
+                    artist: s.get_str("artist").unwrap_or("Unknown Artist").to_string(),
+                    album: s.get_str("album").unwrap_or("Unknown Album").to_string(),
+                    album_id: alb_id,
+                    track: s.get_u64("track").unwrap_or(0) as u32,
+                    disc_number: s.get_u64("discNumber").unwrap_or(1) as u32,
+                    duration: s.get_u64("duration").unwrap_or(0),
+                    size: s.get_u64("size").unwrap_or(0),
+                    bit_rate: s.get_u64("bitRate").unwrap_or(0),
+                    suffix: s.get_str("suffix").unwrap_or("flac").to_ascii_lowercase(),
+                    play_count: s.get_u64("playCount").unwrap_or(0),
+                    played: s.get_str("played").unwrap_or_default().to_string(),
+                    created: s.get_str("created").unwrap_or_default().to_string(),
+                    starred: s.get_str("starred").is_some(),
+                    mbid: s.get_str("musicBrainzId").unwrap_or_default().to_string(),
+                    path: s.get_str("path").unwrap_or_default().to_string(),
+                    album_order: recency,
+                });
+            }
+            if songs.len() < page_size {
+                break;
+            }
+            offset += songs.len();
         }
         Ok(tracks)
     }
@@ -892,6 +1000,58 @@ mod tests {
             proxy_client.ping(),
             Err(ClientError::AuthProxyBlocked(_))
         ));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn search3_fast_catalog_avoids_per_album_queries() {
+        let tmp = std::env::temp_dir().join(format!("y2allen-search3-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let fake_curl = tmp.join("fake-curl.sh");
+        let log_file = tmp.join("curl.log");
+        let script = format!(
+            "#!/usr/bin/env bash\n\
+             set -euo pipefail\n\
+             echo \"$*\" >> \"{}\"\n\
+             url=\"\"\n\
+             while [[ $# -gt 0 ]]; do\n\
+               case \"$1\" in\n\
+                 -o|-C|-w|--max-redirs|--max-time) shift 2 ;;\n\
+                 -sS|-f) shift ;;\n\
+                 *) url=\"$1\"; shift ;;\n\
+               esac\n\
+             done\n\
+             if [[ \"$url\" == *\"getAlbumList2.view\"* ]]; then\n\
+               printf '{{\"subsonic-response\":{{\"status\":\"ok\",\"albumList2\":{{\"album\":[{{\"id\":\"alb2\"}},{{\"id\":\"alb1\"}}]}}}}}}\\n__Y2_HTTP_STATUS__:200|'\n\
+             elif [[ \"$url\" == *\"search3.view\"* ]]; then\n\
+               printf '{{\"subsonic-response\":{{\"status\":\"ok\",\"searchResult3\":{{\"song\":[{{\"id\":\"s1\",\"title\":\"One\",\"artist\":\"A\",\"album\":\"B\",\"albumId\":\"alb2\",\"duration\":200,\"size\":1000,\"suffix\":\"flac\"}},{{\"id\":\"s2\",\"title\":\"Two\",\"artist\":\"A\",\"album\":\"C\",\"albumId\":\"alb1\",\"duration\":180,\"size\":900,\"suffix\":\"mp3\"}}]}}}}}}\\n__Y2_HTTP_STATUS__:200|'\n\
+             elif [[ \"$url\" == *\"getAlbum.view\"* ]]; then\n\
+               exit 99\n\
+             fi\n",
+            log_file.display()
+        );
+        fs::write(&fake_curl, script).unwrap();
+        fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = NavidromeConfig {
+            url: "https://navidrome.homeport.fyi".into(),
+            username: "allen".into(),
+            password: "good".into(),
+            ..Default::default()
+        };
+        let mut client = NavidromeClient::new(&cfg, true);
+        client.curl_bin = fake_curl.display().to_string();
+
+        let tracks = client.fetch_catalog().expect("search3 catalog ok");
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].album_order, 0);
+        assert_eq!(tracks[1].album_order, 1);
+        let log = fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("search3.view"));
+        assert!(!log.contains("getAlbum.view"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
