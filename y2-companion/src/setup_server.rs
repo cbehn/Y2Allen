@@ -82,7 +82,7 @@ impl SessionMeta {
     }
 }
 
-/// Handle `y2-companion setup [homelab|ssh] [--port <p>] [--timeout <s>] [--bind <ip>]`.
+/// Handle `y2-companion setup [homelab|ssh|radio] [--port <p>] [--timeout <s>] [--bind <ip>]`.
 pub fn cmd_setup(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     let opts = parse_setup_args(args)?;
     run_setup_server(paths, opts, None)
@@ -99,11 +99,11 @@ fn parse_setup_args(args: &[String]) -> Result<SetupOptions, String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: y2-companion setup [homelab|ssh] [--port <port>] [--timeout <secs>] [--bind <ip>]"
+                    "Usage: y2-companion setup [homelab|ssh|radio] [--port <port>] [--timeout <secs>] [--bind <ip>]"
                 );
                 std::process::exit(0);
             }
-            "homelab" | "ssh" => mode = args[i].clone(),
+            "homelab" | "ssh" | "radio" => mode = args[i].clone(),
             "--port" => {
                 i += 1;
                 let raw = args
@@ -188,8 +188,9 @@ pub fn run_setup_server(
     let now = unix_now_secs();
     let expires_epoch = now.saturating_add(opts.timeout_secs);
     let route = if opts.mode == "ssh" { "pair" } else { "setup" };
+    let fragment = if opts.mode == "radio" { "#radio" } else { "" };
     let short_url = format!("http://{}:{}", local_addr.ip(), local_addr.port());
-    let full_url = format!("{short_url}/{route}?t={token}");
+    let full_url = format!("{short_url}/{route}?t={token}{fragment}");
 
     let _lease = ActivityLease::acquire(paths, "NetworkTransfer").ok();
 
@@ -965,8 +966,26 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
     } else {
         "Saved — leave blank to keep"
     };
-    let s0 = stations.first().cloned().unwrap_or_default();
-    let s1 = stations.get(1).cloned().unwrap_or_default();
+    let slot_count = (stations.len() + 1).clamp(2, 4);
+    let mut stations_html = String::new();
+    for idx in 0..slot_count {
+        let st = stations.get(idx).cloned().unwrap_or_default();
+        let num = idx + 1;
+        let url_ph = match idx {
+            0 => "https://radio.homeport.fyi",
+            1 => "https://edm.homeport.fyi",
+            _ => "https://stream.example.com",
+        };
+        stations_html.push_str(&format!(
+            "<input name=\"station_{idx}_name\" value=\"{}\" placeholder=\"Station {num} Name\">\
+            <input name=\"station_{idx}_url\" value=\"{}\" placeholder=\"{url_ph}\">\
+            <input name=\"station_{idx}_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
+            <button type=\"button\" class=\"test\" onclick=\"probe('subwave','station_{idx}_url','station_{idx}_fallback_url','s{idx}_res')\">Test Stream {num}</button><div id=\"s{idx}_res\"></div>",
+            html_escape(&st.name),
+            html_escape(&st.url),
+            html_escape(&st.fallback_url),
+        ));
+    }
 
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Y2Allen Home Lab Setup</title><style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:1.5rem auto;padding:0 1rem;background:#111;color:#eee}}fieldset{{border:1px solid #2a2a2a;border-radius:10px;padding:1rem;margin:1rem 0}}legend{{font-weight:600;padding:0 .4rem}}.banner{{padding:.6rem .8rem;border-radius:8px;margin-bottom:1rem;font-size:.9rem}}.ok{{background:#143d27;color:#9ff3c0}}.warn{{background:#47310f;color:#ffd58a}}input,button{{width:100%;padding:.65rem;margin:.35rem 0;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;box-sizing:border-box}}button{{background:#2e7cf6;border:0;font-weight:600;cursor:pointer}}.test{{background:#2d333b}}</style></head><body><h1>Home Lab Setup</h1>{banner}<form method=\"post\" action=\"/api/save?t={esc_tok}\">\
@@ -977,15 +996,8 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
         <input type=\"password\" name=\"navidrome_password\" value=\"\" placeholder=\"{nav_pass_ph}\">\
         <button type=\"button\" class=\"test\" onclick=\"probe('navidrome','navidrome_url','navidrome_fallback_url','nav_res')\">Test Connection</button><div id=\"nav_res\"></div>\
         </fieldset>\
-        <fieldset><legend>SUB/WAVE Radio</legend>\
-        <input name=\"station_0_name\" value=\"{}\" placeholder=\"Station 1 Name\">\
-        <input name=\"station_0_url\" value=\"{}\" placeholder=\"https://radio.homeport.fyi\">\
-        <input name=\"station_0_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
-        <button type=\"button\" class=\"test\" onclick=\"probe('subwave','station_0_url','station_0_fallback_url','s0_res')\">Test Stream 1</button><div id=\"s0_res\"></div>\
-        <input name=\"station_1_name\" value=\"{}\" placeholder=\"Station 2 Name\">\
-        <input name=\"station_1_url\" value=\"{}\" placeholder=\"https://edm.homeport.fyi\">\
-        <input name=\"station_1_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
-        <button type=\"button\" class=\"test\" onclick=\"probe('subwave','station_1_url','station_1_fallback_url','s1_res')\">Test Stream 2</button><div id=\"s1_res\"></div>\
+        <fieldset id=\"radio\"><legend>SUB/WAVE Radio</legend>\
+        {stations_html}\
         </fieldset>\
         <fieldset><legend>Audiobookshelf (v1.1+)</legend>\
         <input name=\"abs_url\" value=\"{}\" placeholder=\"https://podcasts.homeport.fyi\">\
@@ -999,12 +1011,6 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
         html_escape(&nav.url),
         html_escape(&nav.fallback_url),
         html_escape(&nav.username),
-        html_escape(&s0.name),
-        html_escape(&s0.url),
-        html_escape(&s0.fallback_url),
-        html_escape(&s1.name),
-        html_escape(&s1.url),
-        html_escape(&s1.fallback_url),
         html_escape(&abs.url),
         html_escape(&abs.fallback_url),
     )
@@ -1169,5 +1175,47 @@ mod tests {
         assert!(
             validate_ssh_public_key("ssh-ed25519 AAAA1111222233334444\nssh-ed25519 BBBB").is_err()
         );
+    }
+
+    #[test]
+    fn setup_radio_mode_includes_radio_fragment() {
+        let paths = temp_paths("radio");
+        let (tx, rx) = mpsc::channel();
+        let paths_srv = paths.clone();
+        let handle = thread::spawn(move || {
+            run_setup_server(
+                &paths_srv,
+                SetupOptions {
+                    mode: "radio".into(),
+                    port: 0,
+                    timeout_secs: 15,
+                    bind_ip: Some("127.0.0.1".parse().unwrap()),
+                },
+                Some(&|addr, tok, _code| {
+                    let _ = tx.send((addr, tok.to_string()));
+                }),
+            )
+            .unwrap();
+        });
+
+        let (addr, token) = rx.recv().unwrap();
+        let session_raw = fs::read_to_string(paths.setup_session_file()).unwrap();
+        assert!(session_raw.contains("#radio\""));
+
+        let form_req = format!("GET /setup?t={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let form_resp = http_raw(addr, &form_req);
+        assert!(form_resp.contains("id=\"radio\""));
+
+        let save_body =
+            "station_0_name=Homeport+Radio&station_0_url=https%3A%2F%2Fradio.homeport.fyi";
+        let save_req = format!(
+            "POST /api/save?t={token} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{}",
+            save_body.len(),
+            save_body
+        );
+        let save_resp = http_raw(addr, &save_req);
+        assert!(save_resp.contains("200 OK"));
+        handle.join().unwrap();
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }
 }

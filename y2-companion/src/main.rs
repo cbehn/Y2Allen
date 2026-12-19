@@ -13,6 +13,7 @@ mod navidrome_client;
 mod navidrome_config;
 mod navidrome_sync;
 mod probe;
+mod radio;
 mod setup_server;
 mod ssh_net;
 mod status;

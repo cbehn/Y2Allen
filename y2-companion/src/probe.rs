@@ -25,6 +25,22 @@ pub struct RadioStation {
     pub fallback_url: String,
 }
 
+/// Full SUB/WAVE configuration from `/data/subwave/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubwaveConfig {
+    pub auto_reconnect: bool,
+    pub stations: Vec<RadioStation>,
+}
+
+impl Default for SubwaveConfig {
+    fn default() -> Self {
+        Self {
+            auto_reconnect: true,
+            stations: Vec::new(),
+        }
+    }
+}
+
 /// Classified HTTP reachability state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeOutcome {
@@ -161,13 +177,14 @@ pub fn upsert_flat_toml(path: &Path, updates: &[(&str, &str)]) -> Result<(), Str
     write_atomic(path, content.as_bytes(), 0o600)
 }
 
-/// Read configured SUB/WAVE stations from `/data/subwave/config.toml`.
-pub fn read_subwave_stations(paths: &StoragePaths) -> Vec<RadioStation> {
+/// Read full SUB/WAVE configuration from `/data/subwave/config.toml`.
+pub fn read_subwave_config(paths: &StoragePaths) -> SubwaveConfig {
     let Ok(raw) = fs::read_to_string(paths.subwave_config_file()) else {
-        return Vec::new();
+        return SubwaveConfig::default();
     };
-    let mut stations = Vec::new();
+    let mut cfg = SubwaveConfig::default();
     let mut current: Option<RadioStation> = None;
+    let mut in_top_level = true;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -175,23 +192,36 @@ pub fn read_subwave_stations(paths: &StoragePaths) -> Vec<RadioStation> {
             continue;
         }
         if trimmed == "[[stations]]" || trimmed == "[[station]]" {
+            in_top_level = false;
             if let Some(st) = current.take() {
                 if !st.url.is_empty() {
-                    stations.push(st);
+                    cfg.stations.push(st);
                 }
             }
             current = Some(RadioStation::default());
             continue;
         }
         if trimmed.starts_with('[') {
+            in_top_level = false;
             if let Some(st) = current.take() {
                 if !st.url.is_empty() {
-                    stations.push(st);
+                    cfg.stations.push(st);
                 }
             }
             continue;
         }
-        if let Some(st) = current.as_mut() {
+        if in_top_level {
+            if let Some((key, val)) = trimmed.split_once('=') {
+                if key.trim() == "auto_reconnect" {
+                    let v = val.split('#').next().unwrap_or("").trim();
+                    match v {
+                        "true" => cfg.auto_reconnect = true,
+                        "false" => cfg.auto_reconnect = false,
+                        _ => {}
+                    }
+                }
+            }
+        } else if let Some(st) = current.as_mut() {
             if let Some((key, val)) = trimmed.split_once('=') {
                 let value = parse_toml_string(val);
                 match key.trim() {
@@ -205,19 +235,19 @@ pub fn read_subwave_stations(paths: &StoragePaths) -> Vec<RadioStation> {
     }
     if let Some(st) = current {
         if !st.url.is_empty() {
-            stations.push(st);
+            cfg.stations.push(st);
         }
     }
-    stations
+    cfg
 }
 
-/// Write `/data/subwave/config.toml` (`0600`) with the provided stations list.
-pub fn write_subwave_stations(
-    paths: &StoragePaths,
-    stations: &[RadioStation],
-) -> Result<(), String> {
-    let mut content = String::from("# Y2Allen SUB/WAVE & Icecast Radio Configuration\n");
-    for st in stations {
+/// Write full SUB/WAVE configuration to `/data/subwave/config.toml` (`0600`).
+pub fn write_subwave_config(paths: &StoragePaths, cfg: &SubwaveConfig) -> Result<(), String> {
+    let mut content = format!(
+        "# Y2Allen SUB/WAVE & Icecast Radio Configuration\nauto_reconnect = {}\n",
+        if cfg.auto_reconnect { "true" } else { "false" }
+    );
+    for st in &cfg.stations {
         if st.url.trim().is_empty() {
             continue;
         }
@@ -237,6 +267,21 @@ pub fn write_subwave_stations(
         }
     }
     write_atomic(&paths.subwave_config_file(), content.as_bytes(), 0o600)
+}
+
+/// Read configured SUB/WAVE stations from `/data/subwave/config.toml`.
+pub fn read_subwave_stations(paths: &StoragePaths) -> Vec<RadioStation> {
+    read_subwave_config(paths).stations
+}
+
+/// Write `/data/subwave/config.toml` (`0600`) with the provided stations list, preserving `auto_reconnect`.
+pub fn write_subwave_stations(
+    paths: &StoragePaths,
+    stations: &[RadioStation],
+) -> Result<(), String> {
+    let mut cfg = read_subwave_config(paths);
+    cfg.stations = stations.to_vec();
+    write_subwave_config(paths, &cfg)
 }
 
 /// Probe a URL (and optional fallback URL) using `/usr/bin/curl` without redirects or Authentik headers.
@@ -464,6 +509,18 @@ mod tests {
         write_subwave_stations(&paths, &stations).unwrap();
         let read_back = read_subwave_stations(&paths);
         assert_eq!(read_back, stations);
+        assert!(read_subwave_config(&paths).auto_reconnect);
+
+        let mut cfg = read_subwave_config(&paths);
+        cfg.auto_reconnect = false;
+        write_subwave_config(&paths, &cfg).unwrap();
+        assert!(!read_subwave_config(&paths).auto_reconnect);
+
+        // Updating stations must preserve auto_reconnect = false.
+        write_subwave_stations(&paths, &stations[..1]).unwrap();
+        let updated = read_subwave_config(&paths);
+        assert!(!updated.auto_reconnect);
+        assert_eq!(updated.stations.len(), 1);
         let _ = fs::remove_dir_all(&tmp);
     }
 

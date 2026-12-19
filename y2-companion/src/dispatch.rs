@@ -25,6 +25,7 @@ pub enum Command {
     Logs,
     Tailscale,
     Ssh,
+    Radio,
 }
 
 /// Extract the lowercase applet basename from `argv[0]`.
@@ -62,6 +63,7 @@ pub fn resolve(args: &[String]) -> Result<(Command, &[String]), String> {
             Some("logs") => Ok((Command::Logs, &rest[1..])),
             Some("tailscale") => Ok((Command::Tailscale, &rest[1..])),
             Some("ssh") => Ok((Command::Ssh, &rest[1..])),
+            Some("radio") => Ok((Command::Radio, &rest[1..])),
             Some(unknown) => Err(format!("unknown subcommand: {unknown}")),
         },
     }
@@ -99,6 +101,7 @@ pub fn run_with_paths(args: &[String], paths: &StoragePaths) -> Result<(), Strin
         Command::Logs => crate::logging::cmd_logs(paths, sub_args),
         Command::Tailscale => crate::tailscale::cmd_tailscale(paths, sub_args),
         Command::Ssh => crate::ssh_net::cmd_ssh(paths, sub_args),
+        Command::Radio => crate::radio::cmd_radio(paths, sub_args),
     }
 }
 
@@ -125,6 +128,7 @@ Commands:
   logs         Rotate or inspect bounded /data/logs/ storage
   tailscale    Manage native Tailscale daemon and QR login
   ssh          Manage toggleable key-only network SSH
+  radio        Inspect SUB/WAVE stations and toggle auto-reconnect
   backup       Create a Y2DATA config/state snapshot (v1.1+)
   restore      Restore a Y2DATA snapshot (v1.1+)
   migrate      Initialize or migrate Y2DATA schemas
@@ -180,6 +184,11 @@ mod tests {
         let (cmd, rest) = resolve(&args).expect("time-status should resolve");
         assert_eq!(cmd, Command::TimeStatus);
         assert_eq!(rest, &["--posix-tz"]);
+
+        let args = vec_args(&["y2-companion", "radio", "status"]);
+        let (cmd, rest) = resolve(&args).expect("radio should resolve");
+        assert_eq!(cmd, Command::Radio);
+        assert_eq!(rest, &["status"]);
     }
 
     #[test]
