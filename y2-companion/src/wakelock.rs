@@ -184,8 +184,21 @@ impl SdWriteLease {
             .output()
             .map_err(|e| format!("failed to run {bin} media write: {e}"))?;
         if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stdout);
-            return Err(format!("SD write window refused: {}", msg.trim()));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let reason = crate::storage::json_get_str(&stdout, "failure")
+                .or_else(|| crate::storage::json_get_str(&stdout, "reason"))
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    let s = stdout.trim();
+                    (!s.is_empty()).then(|| s.to_string())
+                })
+                .or_else(|| {
+                    let s = stderr.trim();
+                    (!s.is_empty()).then(|| s.to_string())
+                })
+                .unwrap_or_else(|| format!("exit status {}", out.status));
+            return Err(format!("SD write window refused: {}", reason.trim()));
         }
         Ok(Self {
             platform_bin: bin,
