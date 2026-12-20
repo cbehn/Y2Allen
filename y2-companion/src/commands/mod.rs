@@ -1,4 +1,4 @@
-//! Command handlers (`sync`, `gifts`, `backup`, `restore`).
+//! Command handlers (`sync`, `backup`, `restore`).
 
 use crate::storage::{self, StoragePaths};
 
@@ -18,55 +18,6 @@ pub fn sync_with_paths(paths: &StoragePaths, args: &[String]) -> Result<(), Stri
             Ok(())
         }
         Some(other) => Err(format!("unknown sync target: {other}")),
-    }
-}
-
-/// Run `gifts` subcommands (`check`, `test`, `fetch`).
-pub fn gifts(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("check") => {
-            println!(
-                "y2-companion gifts check: scaffold ready (vault={})",
-                storage::SD_GIFT_VAULT_DIR
-            );
-            Ok(())
-        }
-        Some("test") => {
-            let mut date: Option<&str> = None;
-            let mut dry_run = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--dry-run" => dry_run = true,
-                    "--date" => {
-                        i += 1;
-                        date = args.get(i).map(String::as_str);
-                        if date.is_none() {
-                            return Err("--date requires a YYYY-MM-DD value".to_string());
-                        }
-                    }
-                    flag => return Err(format!("unknown gifts test option: {flag}")),
-                }
-                i += 1;
-            }
-            println!(
-                "y2-companion gifts test: date={} dry_run={} (scaffold ready; no vault state mutated)",
-                date.unwrap_or("today"),
-                dry_run
-            );
-            Ok(())
-        }
-        Some("fetch") => {
-            println!("y2-companion gifts fetch: scaffold ready (v1.1+ remote content pack)");
-            Ok(())
-        }
-        Some("--help" | "-h") | None => {
-            println!(
-                "Usage: y2-companion gifts <check|test [--date YYYY-MM-DD] [--dry-run]|fetch>"
-            );
-            Ok(())
-        }
-        Some(other) => Err(format!("unknown gifts subcommand: {other}")),
     }
 }
 

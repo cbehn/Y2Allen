@@ -4,6 +4,7 @@ mod commands;
 mod cron;
 mod dispatch;
 mod event;
+mod gifts;
 mod json;
 mod logging;
 mod md5;

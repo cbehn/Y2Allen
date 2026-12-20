@@ -13,28 +13,51 @@ pub fn cmd_event(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("ntp-sync") => {
             let st = time_gate::evaluate(paths, true);
+            let gifts_unlocked = if st.valid {
+                crate::gifts::check_and_unlock(paths, true)
+                    .map(|r| r.newly_unlocked)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             log_event(
                 paths,
                 "INFO",
                 "event",
                 &format!(
-                    "ntp-sync valid={} epoch={} hwm={}",
+                    "ntp-sync valid={} epoch={} hwm={} gifts_unlocked={gifts_unlocked}",
                     st.valid, st.epoch, st.hwm_epoch
                 ),
             );
-            println!("{{\"event\":\"ntp-sync\",\"time_valid\":{}}}", st.valid);
+            println!(
+                "{{\"event\":\"ntp-sync\",\"time_valid\":{},\"gifts_unlocked\":{gifts_unlocked}}}",
+                st.valid
+            );
             Ok(())
         }
         Some("wake") => {
             let st = time_gate::evaluate(paths, false);
             crate::tailscale::ensure_running_if_enabled(paths);
+            let gifts_unlocked = if st.valid {
+                crate::gifts::check_and_unlock(paths, true)
+                    .map(|r| r.newly_unlocked)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             log_event(
                 paths,
                 "INFO",
                 "event",
-                &format!("wake time_valid={} source={}", st.valid, st.source),
+                &format!(
+                    "wake time_valid={} source={} gifts_unlocked={gifts_unlocked}",
+                    st.valid, st.source
+                ),
             );
-            println!("{{\"event\":\"wake\",\"time_valid\":{}}}", st.valid);
+            println!(
+                "{{\"event\":\"wake\",\"time_valid\":{},\"gifts_unlocked\":{gifts_unlocked}}}",
+                st.valid
+            );
             Ok(())
         }
         Some("wall-charge") => handle_wall_charge(paths),

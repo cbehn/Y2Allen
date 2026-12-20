@@ -88,7 +88,7 @@ pub fn run_with_paths(args: &[String], paths: &StoragePaths) -> Result<(), Strin
         }
         Command::Sync => commands::sync_with_paths(paths, sub_args),
         Command::Navidrome => crate::navidrome_sync::cmd_navidrome(paths, sub_args),
-        Command::Gifts => commands::gifts(sub_args),
+        Command::Gifts => crate::gifts::cmd_gifts(paths, sub_args),
         Command::Setup => crate::setup_server::cmd_setup(paths, sub_args),
         Command::Backup => commands::backup(sub_args),
         Command::Restore => commands::restore(sub_args),
@@ -112,14 +112,14 @@ y2-companion {} — Y2Allen multicall backend
 
 Usage:
   y2-companion <command> [args...]
-  y2-gifts <check|test|fetch> [args...]
+  y2-gifts <check|list|mark-seen|test|fetch> [args...]
   y2-backup [args...]
   y2-restore [args...]
 
 Commands:
   sync         Sync Navidrome music or Audiobookshelf podcasts
   navidrome    Inspect status, settings, plan, or start/cancel Navidrome sync
-  gifts        Check, dry-run test, or fetch surprise drops
+  gifts        Check, list, mark-seen, dry-run test, or fetch surprise drops
   setup        Run SSH key pairing or Home Lab Setup HTTP server
   cron         List, toggle, or execute /data/cron/root jobs
   travel       Query or toggle Travel / Offline Mode
