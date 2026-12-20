@@ -1,0 +1,28 @@
+[package]
+name = "alexsim"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+reborn-core = { path = "../upstream/Y2Reborn/crates/reborn-core" }
+reborn-graphics = { path = "../upstream/Y2Reborn/crates/reborn-graphics" }
+reborn-platform = { path = "../upstream/Y2Reborn/crates/reborn-platform" }
+reborn-ui = { path = "../upstream/Y2Reborn/crates/reborn-ui" }
+reborn-skins = { path = "reborn-skins" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 2
+lto = "thin"

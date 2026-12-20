@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AlexSim — Y2Reborn Live Simulator</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>AlexSim</h1>
+            <p class="subtitle">Live 480×360 Y2Reborn UI Simulator</p>
+          </div>
+        </div>
+        <div class="topbar-meta">
+          <span id="conn-badge" class="pill pill-warn">Connecting…</span>
+          <span id="fps-badge" class="pill">WebGL —</span>
+          <span id="screen-badge" class="pill">Screen: Home</span>
+          <div class="studio-theme-group" role="group" aria-label="Workbench appearance">
+            <button type="button" class="btn-chip" data-studio-theme="auto" aria-pressed="true">Auto</button>
+            <button type="button" class="btn-chip" data-studio-theme="dark" aria-pressed="false">Dark</button>
+            <button type="button" class="btn-chip" data-studio-theme="light" aria-pressed="false">Light</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="device-column" aria-label="Simulated Y2 Hardware">
+          <div class="side-buttons">
+            <button type="button" class="hw-pill" data-control="power" title="Tap: Sleep/Wake · Hold 1.2s: Power Off (Key: O)">
+              Power
+            </button>
+            <div class="vol-rocker">
+              <button type="button" class="hw-pill" data-control="volume_down" title="Volume Down (Key: -)">Vol −</button>
+              <button type="button" class="hw-pill" data-control="volume_up" title="Volume Up (Key: +)">Vol +</button>
+            </div>
+          </div>
+
+          <div class="y2-chassis">
+            <div class="screen-bezel">
+              <canvas id="y2-canvas" width="480" height="360" aria-label="Y2Reborn 480 by 360 display"></canvas>
+              <div id="power-overlay" class="screen-sleep-badge" hidden>Screen Asleep — Click Power or Press O to Wake</div>
+            </div>
+
+            <div class="wheel-bay">
+              <div id="click-wheel" class="click-wheel" aria-label="Y2 Click Wheel">
+                <div id="wheel-indicator" class="wheel-indicator" aria-hidden="true"></div>
+                <button
+                  type="button"
+                  class="wheel-btn wheel-top"
+                  data-control="back"
+                  aria-label="Menu / Back (hold for Home)"
+                  title="Tap: Back / Menu · Hold: Home (Esc / Backspace / M)"
+                >
+                  MENU
+                </button>
+                <button
+                  type="button"
+                  class="wheel-btn wheel-left"
+                  data-control="previous"
+                  aria-label="Previous / Rewind"
+                  title="Tap: Previous · Hold: Seek Back (ArrowLeft / [)"
+                >
+                  |◀◀
+                </button>
+                <button
+                  type="button"
+                  class="wheel-btn wheel-right"
+                  data-control="next"
+                  aria-label="Next / Fast-forward"
+                  title="Tap: Next · Hold: Seek Forward (ArrowRight / ])"
+                >
+                  ▶▶|
+                </button>
+                <button
+                  type="button"
+                  class="wheel-btn wheel-bottom"
+                  data-control="play_pause"
+                  aria-label="Play / Pause"
+                  title="Play / Pause (Key: P)"
+                >
+                  ▶❚❚
+                </button>
+                <button
+                  type="button"
+                  class="wheel-center"
+                  data-control="select"
+                  aria-label="Center Select (hold for Context Menu)"
+                  title="Tap: Select · Hold 650ms: Context Menu (Enter / Space)"
+                >
+                  <span>SELECT</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="wheel-actions">
+            <button type="button" class="btn-secondary" id="btn-wheel-ccw" title="Wheel Counter-Clockwise (Up / K)">↺ Wheel −1</button>
+            <button type="button" class="btn-secondary" id="btn-hold-select" title="Simulate 650ms Hold Select (Context Menu)">Hold Select</button>
+            <button type="button" class="btn-secondary" id="btn-hold-menu" title="Simulate Hold Menu (Home)">Hold Menu</button>
+            <button type="button" class="btn-secondary" id="btn-wheel-cw" title="Wheel Clockwise (Down / J)">↻ Wheel +1</button>
+          </div>
+
+          <p class="kbd-hint">
+            Keys: <kbd>↑</kbd>/<kbd>↓</kbd> or Mouse Wheel = Scroll · <kbd>Enter</kbd>/<kbd>Space</kbd> = Select (hold = Menu) ·
+            <kbd>Esc</kbd>/<kbd>M</kbd> = Back · <kbd>←</kbd>/<kbd>→</kbd> = Prev/Next · <kbd>P</kbd> = Play · <kbd>O</kbd> = Power
+          </p>
+        </section>
+
+        <section class="controls-column" aria-label="Simulator Controls">
+          <div class="panel-tabs" role="tablist" aria-label="Control Panels">
+            <button type="button" id="tab-skins" class="tab-btn" role="tab" aria-selected="true" data-tab="skins">Skins &amp; Reload</button>
+            <button type="button" id="tab-unlocks" class="tab-btn" role="tab" aria-selected="false" data-tab="unlocks">Unlocks &amp; Drops</button>
+            <button type="button" id="tab-toasts" class="tab-btn" role="tab" aria-selected="false" data-tab="toasts">Toasts &amp; Status</button>
+            <button type="button" id="tab-playback" class="tab-btn" role="tab" aria-selected="false" data-tab="playback">Playback &amp; Screens</button>
+          </div>
+
+          <div class="panel-stack">
+            <!-- Panel 1: Skins & Hot-Reload -->
+            <div class="tab-panel" role="tabpanel" aria-labelledby="tab-skins" data-panel="skins">
+              <div class="panel-card">
+            <div class="row-between">
+              <div>
+                <h2 id="active-skin-title">Reborn Dark</h2>
+                <p id="active-skin-sub" class="muted">Built-in firmware appearance</p>
+              </div>
+              <button type="button" class="btn-secondary" id="btn-force-reload">Rescan / Reload</button>
+            </div>
+
+            <div class="toggle-grid">
+              <label class="switch-row">
+                <span>Reborn Light Mode</span>
+                <input id="toggle-light" type="checkbox" switch />
+              </label>
+              <label class="switch-row">
+                <span>Smooth UI Motion</span>
+                <input id="toggle-motion" type="checkbox" switch checked />
+              </label>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">Album View Mode</label>
+              <div class="segmented" role="group" aria-label="Album View">
+                <button type="button" class="seg-btn" data-album-view="cover_flow" aria-pressed="true">Cover Flow</button>
+                <button type="button" class="seg-btn" data-album-view="grid" aria-pressed="false">List / Grid</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="custom-skin-path" class="field-label">Custom Skin Folder Path</label>
+              <div class="input-row">
+                <input
+                  id="custom-skin-path"
+                  type="text"
+                  placeholder="/work/upstream/Y2Reborn/docs/skin-example/Console or host repo path"
+                  spellcheck="false"
+                />
+                <button type="button" class="btn-primary" id="btn-load-custom">Load</button>
+              </div>
+            </div>
+
+            <div class="hot-reload-box" id="hot-reload-box">
+              <div class="row-between">
+                <span class="field-label">Hot-Reload Watcher</span>
+                <span id="hot-reload-state" class="pill">Inactive (Built-in)</span>
+              </div>
+              <div id="hot-reload-dir" class="mono muted">Select any skin folder to auto-watch edits every 250ms.</div>
+              <div id="hot-reload-error" class="alert-box alert-error" hidden></div>
+              <div id="hot-reload-warnings" class="alert-box alert-warn" hidden></div>
+            </div>
+
+            <div class="field-group">
+              <div class="row-between">
+                <label class="field-label">Installed &amp; Shipped Skins</label>
+                <span id="skin-count" class="muted">0 skins</span>
+              </div>
+              <div id="skin-list" class="skin-grid"></div>
+              </div>
+              </div>
+            </div>
+
+            <!-- Panel 2: Unlocks & Drops Workbench -->
+            <div class="tab-panel" role="tabpanel" aria-labelledby="tab-unlocks" data-panel="unlocks" hidden="until-found">
+              <div class="panel-card unlocks-panel">
+                <div class="row-between wrap-row">
+                  <div>
+                    <h2>Surprise Drop Designer</h2>
+                    <p id="gifts-mode-sub" class="muted">Demo mode · Zero spoilers leaked to player while locked</p>
+                  </div>
+                  <div class="chip-wrap">
+                    <button type="button" class="btn-chip" id="btn-gifts-home">Home Badge</button>
+                    <button type="button" class="btn-chip" id="btn-gifts-menu">Unlocked Menu</button>
+                    <button type="button" class="btn-chip" id="btn-gifts-reset">Reset States</button>
+                  </div>
+                </div>
+
+                <div class="summary-strip" id="gifts-summary">
+                  <span class="pill" id="gs-total">0 Drops</span>
+                  <span class="pill" id="gs-locked">0 Locked</span>
+                  <span class="pill pill-ok" id="gs-unlocked">0 Unlocked</span>
+                  <span class="pill pill-accent" id="gs-unseen">0 Unseen</span>
+                  <span class="pill" id="gs-errors">0 Errors</span>
+                  <span class="pill" id="gs-warnings">0 Warnings</span>
+                </div>
+
+                <div class="subcard">
+                  <div class="row-between wrap-row">
+                    <span class="field-label">Simulated Clock &amp; Gate</span>
+                    <span id="gifts-time-gate-pill" class="pill pill-ok">Clock Valid</span>
+                  </div>
+                  <div class="clock-grid">
+                    <div>
+                      <label for="gifts-clock-input" class="field-label-sm">Local Date / Time</label>
+                      <input id="gifts-clock-input" type="datetime-local" step="1" value="2026-12-20T12:00:00" />
+                    </div>
+                    <div>
+                      <label for="gifts-tz-select" class="field-label-sm">IANA Timezone</label>
+                      <select id="gifts-tz-select">
+                        <option value="America/Los_Angeles">America/Los_Angeles</option>
+                        <option value="America/Denver">America/Denver</option>
+                        <option value="America/Chicago">America/Chicago</option>
+                        <option value="America/New_York">America/New_York</option>
+                        <option value="UTC">UTC</option>
+                        <option value="Europe/London">Europe/London</option>
+                        <option value="Europe/Berlin">Europe/Berlin</option>
+                        <option value="Asia/Tokyo">Asia/Tokyo</option>
+                        <option value="Australia/Sydney">Australia/Sydney</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="two-col">
+                    <label class="switch-row">
+                      <span>NTP / RTC Clock Valid</span>
+                      <input id="gifts-time-valid" type="checkbox" switch checked />
+                    </label>
+                    <div>
+                      <label for="gifts-milestone-input" class="field-label-sm">Simulated Milestone</label>
+                      <input id="gifts-milestone-input" type="text" list="gifts-milestone-list" placeholder="Optional milestone id" spellcheck="false" />
+                      <datalist id="gifts-milestone-list"></datalist>
+                    </div>
+                  </div>
+                  <div id="gifts-presets" class="chip-wrap"></div>
+                  <div class="chip-wrap">
+                    <button type="button" class="btn-primary" id="btn-gifts-eval">Evaluate Unlocks</button>
+                    <button type="button" class="btn-secondary" id="btn-gifts-eval-reveal">Evaluate &amp; Auto-Reveal</button>
+                    <span id="gifts-posix-label" class="mono muted-sm"></span>
+                  </div>
+                </div>
+
+                <div class="subcard">
+                  <div class="row-between wrap-row">
+                    <span class="field-label">Authoring Workspace Folder</span>
+                    <span id="gifts-watch-pill" class="pill">Demo Drops</span>
+                  </div>
+                  <div class="input-row">
+                    <input
+                      id="gifts-workspace-path"
+                      type="text"
+                      placeholder="/work/path/to/gifts (or parent with data/gifts + sd)"
+                      spellcheck="false"
+                    />
+                    <button type="button" class="btn-primary" id="btn-gifts-load">Load</button>
+                    <button type="button" class="btn-secondary" id="btn-gifts-demo">Demo</button>
+                    <button type="button" class="btn-secondary" id="btn-gifts-rescan">Rescan</button>
+                  </div>
+                  <div id="gifts-paths-meta" class="mono muted-sm"></div>
+                  <div id="gifts-parse-errors" class="alert-box alert-error" hidden></div>
+                </div>
+
+                <div class="field-group">
+                  <div class="row-between wrap-row">
+                    <span class="field-label">Drop Timeline &amp; Materials</span>
+                    <details class="new-drop-details" id="new-drop-details">
+                      <summary class="btn-chip">+ New Draft Drop</summary>
+                      <div class="new-drop-form">
+                        <div class="two-col">
+                          <div>
+                            <label for="new-drop-id" class="field-label-sm">Drop ID</label>
+                            <input id="new-drop-id" type="text" placeholder="ch05-birthday" spellcheck="false" />
+                          </div>
+                          <div>
+                            <label for="new-drop-kind" class="field-label-sm">Kind</label>
+                            <select id="new-drop-kind">
+                              <option value="chapter">chapter</option>
+                              <option value="playlist">playlist</option>
+                              <option value="skin">skin</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="two-col">
+                          <div>
+                            <label for="new-drop-title" class="field-label-sm">Title</label>
+                            <input id="new-drop-title" type="text" placeholder="Spring Bonus" />
+                          </div>
+                          <div>
+                            <label for="new-drop-unlock" class="field-label-sm">Unlock At (ISO)</label>
+                            <input id="new-drop-unlock" type="datetime-local" step="1" value="2027-02-14T00:00:00" />
+                          </div>
+                        </div>
+                        <button type="button" class="btn-primary" id="btn-create-drop">Create Draft</button>
+                      </div>
+                    </details>
+                  </div>
+                  <div id="gifts-drop-list" class="drop-grid"></div>
+                </div>
+
+                <div class="subcard" id="gifts-inspector" hidden>
+                  <div class="row-between wrap-row">
+                    <div class="inspector-title-row">
+                      <span id="gi-accent-dot" class="accent-dot" aria-hidden="true"></span>
+                      <div>
+                        <h3 id="gi-title">Drop Title</h3>
+                        <p id="gi-meta" class="mono muted-sm"></p>
+                      </div>
+                    </div>
+                    <span id="gi-status-pill" class="pill">LOCKED</span>
+                  </div>
+
+                  <div class="chip-wrap">
+                    <button type="button" class="btn-primary" id="btn-gi-preview-new">Preview Reveal (New)</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-preview-seen">Preview Reveal (Archive)</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-unlock-new">Unlock (New)</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-mark-seen">Mark Seen</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-relock">Relock</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-open-playlist">Open Playlist</button>
+                    <button type="button" class="btn-secondary" id="btn-gi-apply-skin">Apply Skin</button>
+                  </div>
+
+                  <div id="gi-errors" class="alert-box alert-error" hidden></div>
+                  <div id="gi-warnings" class="alert-box alert-warn" hidden></div>
+
+                  <div class="materials-grid">
+                    <div class="material-box">
+                      <span class="field-label-sm">Banner Image (480×360 PNG)</span>
+                      <div class="banner-preview-wrap">
+                        <img id="gi-banner-img" alt="Selected drop reveal banner preview" hidden />
+                        <div id="gi-banner-empty" class="banner-empty muted-sm">Procedural Vice-night backdrop</div>
+                      </div>
+                      <p id="gi-banner-meta" class="mono muted-sm"></p>
+                    </div>
+                    <div class="material-box">
+                      <span class="field-label-sm">Unlockable Skin</span>
+                      <div class="skin-material-head">
+                        <strong id="gi-skin-name">None</strong>
+                        <span id="gi-skin-swatches" class="swatches"></span>
+                      </div>
+                      <p id="gi-skin-meta" class="mono muted-sm"></p>
+                      <p id="gi-buttons-meta" class="muted-sm"></p>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <span class="field-label-sm" id="gi-tracks-label">Track Materials</span>
+                    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="gi-tracks-label">
+                      <table class="materials-table">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Gate</th>
+                            <th>Title / Artist</th>
+                            <th>Vault → Target</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody id="gi-tracks-body"></tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div class="field-group" id="gi-m3u8-wrap" hidden>
+                    <span class="field-label-sm">Generated Playlist (.m3u8 Preview)</span>
+                    <pre id="gi-m3u8-preview" class="code-box mono"></pre>
+                  </div>
+
+                  <div class="field-group">
+                    <div class="row-between wrap-row">
+                      <label for="gi-json-editor" class="field-label-sm">Manifest JSON</label>
+                      <div class="chip-wrap">
+                        <span id="gi-json-dirty" class="muted-sm" hidden>Unsaved edits</span>
+                        <button type="button" class="btn-chip" id="btn-gi-revert-json">Revert</button>
+                        <button type="button" class="btn-primary" id="btn-gi-save-json">Validate &amp; Save JSON</button>
+                      </div>
+                    </div>
+                    <textarea id="gi-json-editor" class="json-editor mono" rows="12" spellcheck="false"></textarea>
+                  </div>
+                </div>
+
+                <div class="subcard">
+                  <div class="row-between wrap-row">
+                    <span class="field-label">Boot Splash Dissolve Preview</span>
+                    <span id="splash-status" class="pill">Off</span>
+                  </div>
+                  <div class="input-row">
+                    <input
+                      id="splash-path-input"
+                      type="text"
+                      placeholder="/work/path/to/splash.png (480×360 PNG)"
+                      spellcheck="false"
+                    />
+                    <button type="button" class="btn-primary" id="btn-splash-load">Load PNG</button>
+                    <button type="button" class="btn-secondary" id="btn-splash-demo">Demo</button>
+                    <button type="button" class="btn-secondary" id="btn-splash-clear">Off</button>
+                  </div>
+                  <div class="row-between">
+                    <label for="splash-progress" class="field-label-sm">Dissolve Progress (Splash → UI)</label>
+                    <span id="splash-progress-val" class="mono muted-sm">0%</span>
+                  </div>
+                  <div class="input-row">
+                    <input id="splash-progress" type="range" min="0" max="100" value="0" />
+                    <button type="button" class="btn-secondary" id="btn-splash-play">Play Dissolve</button>
+                  </div>
+                  <div id="splash-error" class="alert-box alert-error" hidden></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3: Notifications / Toasts & Status Bar -->
+            <div class="tab-panel" role="tabpanel" aria-labelledby="tab-toasts" data-panel="toasts" hidden="until-found">
+              <div class="panel-card">
+            <div class="field-group">
+              <label for="toast-input" class="field-label">Trigger Notification / Toast</label>
+              <div class="input-row">
+                <input id="toast-input" type="text" value="Added to Favorites" placeholder="Type any toast message…" />
+                <button type="button" class="btn-primary" id="btn-send-toast">Send</button>
+              </div>
+              <div class="chip-wrap">
+                <button type="button" class="btn-secondary" data-burst="rapid">Rapid 5× Test</button>
+                <button type="button" class="btn-secondary" data-burst="overlap">Overlap + Volume Stress</button>
+                <button type="button" class="btn-secondary" data-burst="long">Long Text Stress</button>
+                <button type="button" class="btn-secondary" data-burst="cjk">CJK / Emoji</button>
+                <button type="button" class="btn-secondary" id="btn-clear-toast">Clear Notice</button>
+              </div>
+              <div class="notice-status">
+                <span>Active Notice: <strong id="active-notice" class="mono">(none)</strong></span>
+                <button type="button" class="btn-chip" id="btn-dismiss-alert" hidden>Dismiss Alert Dialog</button>
+              </div>
+            </div>
+
+            <hr class="divider" />
+
+            <div class="field-group">
+              <div class="row-between">
+                <label for="battery-slider" class="field-label">Battery Level</label>
+                <span id="battery-val" class="mono">72%</span>
+              </div>
+              <input id="battery-slider" type="range" min="1" max="100" value="72" />
+              <div class="two-col">
+                <div>
+                  <label for="charging-select" class="field-label-sm">Charging State</label>
+                  <select id="charging-select">
+                    <option value="on_battery">On Battery</option>
+                    <option value="charging">Charging (Bolt)</option>
+                    <option value="full">Full (Cable)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="low-battery-select" class="field-label-sm">Low Battery Alert</label>
+                  <select id="low-battery-select">
+                    <option value="auto">Auto (from %)</option>
+                    <option value="normal">Normal</option>
+                    <option value="low">Low (Warning)</option>
+                    <option value="critical">Critical Banner</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="toggle-grid">
+              <label class="switch-row">
+                <span>Wi-Fi Connected</span>
+                <input id="toggle-wifi" type="checkbox" switch checked />
+              </label>
+              <label class="switch-row">
+                <span>Bluetooth Connected</span>
+                <input id="toggle-bt" type="checkbox" switch checked />
+              </label>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">USB Connection State</label>
+              <div class="segmented" role="group" aria-label="USB Status">
+                <button type="button" class="seg-btn" data-usb="disconnected" aria-pressed="true">Off</button>
+                <button type="button" class="seg-btn" data-usb="ready" aria-pressed="false">Connected</button>
+                <button type="button" class="seg-btn" data-usb="copying" aria-pressed="false">Copying</button>
+                <button type="button" class="seg-btn" data-usb="error" aria-pressed="false">Error</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 4: Simulated Playback & Screen Jumps -->
+            </div>
+            <div class="tab-panel" role="tabpanel" aria-labelledby="tab-playback" data-panel="playback" hidden="until-found">
+              <div class="panel-card">
+            <div class="now-playing-summary">
+              <div class="row-between">
+                <strong id="np-title">A Brighter Silence</strong>
+                <span id="np-badge" class="pill">FLAC · 96 kHz</span>
+              </div>
+              <p id="np-meta" class="muted">Northark — Night Drive</p>
+
+              <div class="seek-wrap">
+                <input id="seek-slider" type="range" min="0" max="1000" value="0" aria-label="Playback seek position" />
+                <div class="row-between mono muted-sm">
+                  <span id="np-pos">0:00</span>
+                  <span id="np-dur">3:18</span>
+                </div>
+              </div>
+
+              <div class="transport-row">
+                <button type="button" class="btn-secondary" id="btn-prev">|◀◀</button>
+                <button type="button" class="btn-primary" id="btn-playpause">Pause</button>
+                <button type="button" class="btn-secondary" id="btn-next">▶▶|</button>
+                <button type="button" class="btn-secondary" id="btn-fav" aria-pressed="false">♡ Fav</button>
+                <button type="button" class="btn-secondary" id="btn-shuffle">Shuffle: Off</button>
+                <button type="button" class="btn-secondary" id="btn-repeat">Repeat: Off</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="row-between">
+                <label for="volume-slider" class="field-label">Volume</label>
+                <span id="volume-val" class="mono">56%</span>
+              </div>
+              <input id="volume-slider" type="range" min="0" max="100" value="56" />
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">Quick Screen Jump</label>
+              <div class="screen-grid">
+                <button type="button" class="btn-chip" data-screen="home">Home</button>
+                <button type="button" class="btn-chip" data-screen="now_playing">Now Playing</button>
+                <button type="button" class="btn-chip" data-screen="albums">Albums (Cover Flow)</button>
+                <button type="button" class="btn-chip" data-screen="artists">Artists</button>
+                <button type="button" class="btn-chip" data-screen="tracks">Songs</button>
+                <button type="button" class="btn-chip" data-screen="playlists">Playlists</button>
+                <button type="button" class="btn-chip" data-screen="unlocked">Unlocked</button>
+                <button type="button" class="btn-chip" data-screen="drop_reveal">Drop Reveal</button>
+                <button type="button" class="btn-chip" data-screen="radio">Radio</button>
+                <button type="button" class="btn-chip" data-screen="fm">FM Radio</button>
+                <button type="button" class="btn-chip" data-screen="audiobooks">Audiobooks</button>
+                <button type="button" class="btn-chip" data-screen="queue">Up Next</button>
+                <button type="button" class="btn-chip" data-screen="search">Search</button>
+                <button type="button" class="btn-chip" data-screen="theme">Theme Picker</button>
+                <button type="button" class="btn-chip" data-screen="settings">Settings</button>
+                <button type="button" class="btn-chip" data-screen="battery">Battery Info</button>
+              </div>
+            </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

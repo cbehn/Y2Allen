@@ -1,0 +1,7 @@
+[package]
+name = "reborn-skins"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+reborn-ui = { path = "../../upstream/Y2Reborn/crates/reborn-ui" }
