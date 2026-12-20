@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::logging::log_event;
 use crate::probe::{
-    probe_with_fallback, read_flat_toml, read_subwave_stations, upsert_flat_toml,
-    write_subwave_stations, RadioStation,
+    normalize_http_url, probe_with_fallback, read_flat_toml, read_subwave_stations,
+    upsert_flat_toml, write_subwave_stations, RadioStation,
 };
 use crate::storage::{
     json_escape, json_get_str, unix_now_secs, write_atomic, StoragePaths, SETUP_SERVER_PORT,
@@ -693,13 +693,13 @@ fn save_homelab_configs(paths: &StoragePaths, req: &HttpRequest) -> Result<Strin
     let mut stations = Vec::new();
     for idx in 0..4 {
         let name = extract_field(req, &format!("station_{idx}_name"));
-        let url = extract_field(req, &format!("station_{idx}_url"));
-        let fb = extract_field(req, &format!("station_{idx}_fallback_url"));
-        if !url.trim().is_empty() {
+        let url = normalize_http_url(&extract_field(req, &format!("station_{idx}_url")));
+        let fb = normalize_http_url(&extract_field(req, &format!("station_{idx}_fallback_url")));
+        if !url.is_empty() {
             stations.push(RadioStation {
                 name: name.trim().to_string(),
-                url: url.trim().to_string(),
-                fallback_url: fb.trim().to_string(),
+                url,
+                fallback_url: fb,
             });
         }
     }

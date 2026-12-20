@@ -241,6 +241,15 @@ pub fn read_subwave_config(paths: &StoragePaths) -> SubwaveConfig {
     cfg
 }
 
+/// Normalize a user-entered HTTP(S) URL: trims whitespace and prepends `http://` when no scheme is present.
+pub fn normalize_http_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return trimmed.to_string();
+    }
+    format!("http://{trimmed}")
+}
+
 /// Write full SUB/WAVE configuration to `/data/subwave/config.toml` (`0600`).
 pub fn write_subwave_config(paths: &StoragePaths, cfg: &SubwaveConfig) -> Result<(), String> {
     let mut content = format!(
@@ -248,21 +257,23 @@ pub fn write_subwave_config(paths: &StoragePaths, cfg: &SubwaveConfig) -> Result
         if cfg.auto_reconnect { "true" } else { "false" }
     );
     for st in &cfg.stations {
-        if st.url.trim().is_empty() {
+        let url = normalize_http_url(&st.url);
+        if url.is_empty() {
             continue;
         }
+        let fallback_url = normalize_http_url(&st.fallback_url);
         let name = if st.name.trim().is_empty() {
-            st.url.trim()
+            url.as_str()
         } else {
             st.name.trim()
         };
         content.push_str("\n[[stations]]\n");
         content.push_str(&format!("name = {}\n", format_toml_string(name)));
-        content.push_str(&format!("url = {}\n", format_toml_string(st.url.trim())));
-        if !st.fallback_url.trim().is_empty() {
+        content.push_str(&format!("url = {}\n", format_toml_string(&url)));
+        if !fallback_url.is_empty() {
             content.push_str(&format!(
                 "fallback_url = {}\n",
-                format_toml_string(st.fallback_url.trim())
+                format_toml_string(&fallback_url)
             ));
         }
     }
@@ -319,14 +330,24 @@ pub fn probe_with_fallback(
 
 /// Join base service URL with a relative probe path cleanly.
 pub fn join_probe_url(base: &str, suffix: &str) -> String {
-    let trimmed = base.trim();
-    if trimmed.is_empty() {
+    let normalized = normalize_http_url(base);
+    if normalized.is_empty() {
         return String::new();
     }
     if suffix.is_empty() {
-        return trimmed.to_string();
+        return normalized;
     }
-    let b = trimmed.trim_end_matches('/');
+    if suffix == "/listen.pls" {
+        if let Some((_scheme, rest)) = normalized.split_once("://") {
+            let before_query = rest.split(['?', '#']).next().unwrap_or(rest);
+            if let Some((_authority, path)) = before_query.split_once('/') {
+                if !path.is_empty() {
+                    return normalized;
+                }
+            }
+        }
+    }
+    let b = normalized.trim_end_matches('/');
     let s = suffix.trim_start_matches('/');
     format!("{b}/{s}")
 }
@@ -360,6 +381,15 @@ pub fn probe_single_url(url: &str, timeout_secs: u64, tailscale_connected: bool)
         };
     };
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let code: u16 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
+    let redirect = lines.next().unwrap_or("").trim();
+
+    if (200..300).contains(&code) {
+        return classify_http_response(url, code, redirect, tailscale_connected);
+    }
+
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let state = if !tailscale_connected && url.contains(".homeport.fyi") {
@@ -370,7 +400,7 @@ pub fn probe_single_url(url: &str, timeout_secs: u64, tailscale_connected: bool)
         return ProbeOutcome {
             state,
             used_url: url.to_string(),
-            http_code: 0,
+            http_code: code,
             detail: if stderr.is_empty() {
                 "unreachable".to_string()
             } else {
@@ -378,11 +408,6 @@ pub fn probe_single_url(url: &str, timeout_secs: u64, tailscale_connected: bool)
             },
         };
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut lines = stdout.lines();
-    let code: u16 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
-    let redirect = lines.next().unwrap_or("").trim();
 
     classify_http_response(url, code, redirect, tailscale_connected)
 }
@@ -539,5 +564,59 @@ mod tests {
 
         let ok = classify_http_response("https://navidrome.homeport.fyi", 200, "", true);
         assert_eq!(ok.state, "Online");
+    }
+
+    #[test]
+    fn normalize_and_join_probe_url_handle_bare_host_and_explicit_paths() {
+        assert_eq!(
+            normalize_http_url("192.168.8.106:7700"),
+            "http://192.168.8.106:7700"
+        );
+        assert_eq!(
+            normalize_http_url("https://radio.homeport.fyi"),
+            "https://radio.homeport.fyi"
+        );
+        assert_eq!(normalize_http_url("   "), "");
+
+        assert_eq!(
+            join_probe_url("192.168.8.106:7700", "/listen.pls"),
+            "http://192.168.8.106:7700/listen.pls"
+        );
+        assert_eq!(
+            join_probe_url("http://192.168.8.106:7700/", "/listen.pls"),
+            "http://192.168.8.106:7700/listen.pls"
+        );
+        assert_eq!(
+            join_probe_url("http://192.168.8.106:7700/stream.mp3", "/listen.pls"),
+            "http://192.168.8.106:7700/stream.mp3"
+        );
+        assert_eq!(
+            join_probe_url("http://192.168.8.106:7700/listen.pls", "/listen.pls"),
+            "http://192.168.8.106:7700/listen.pls"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("y2allen-subwave-norm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let paths = StoragePaths {
+            data_root: tmp.join("data"),
+            sd_root: tmp.join("sd"),
+            run_root: tmp.join("run"),
+        };
+        write_subwave_config(
+            &paths,
+            &SubwaveConfig {
+                auto_reconnect: true,
+                stations: vec![RadioStation {
+                    name: "Local".into(),
+                    url: "192.168.8.106:7700".into(),
+                    fallback_url: "10.10.10.10:7700".into(),
+                }],
+            },
+        )
+        .unwrap();
+        let saved = read_subwave_config(&paths);
+        assert_eq!(saved.stations[0].url, "http://192.168.8.106:7700");
+        assert_eq!(saved.stations[0].fallback_url, "http://10.10.10.10:7700");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
