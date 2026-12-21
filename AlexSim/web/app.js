@@ -71,7 +71,7 @@
   }
 
   function parseFrame(buf) {
-    if (buf.byteLength < 44) return null;
+    if (buf.byteLength < 48) return null;
     const dv = new DataView(buf);
     if (dv.getUint32(0, true) !== YSM1_MAGIC) return null;
     const frameSeq = dv.getUint32(4, true);
@@ -82,9 +82,10 @@
     const artKey = hexFromU64(dv, 24);
     const collKey = hexFromU64(dv, 32);
     const flags = dv.getUint32(40, true);
+    const videoRev = dv.getUint32(44, true);
 
     const quads = new Array(quadCount);
-    let pos = 44;
+    let pos = 48;
     for (let i = 0; i < quadCount; i++) {
       if (pos + 40 > buf.byteLength) break;
       const tex = dv.getUint8(pos);
@@ -134,7 +135,7 @@
       screenOff: (flags & 16) !== 0,
       lightMode: (flags & 32) !== 0,
       hasVideo: (flags & 64) !== 0,
-      videoRev: buf.byteLength >= 48 ? dv.getUint32(44, true) : 0,
+      videoRev,
       quads,
     };
   }
@@ -1954,24 +1955,22 @@
   });
   document.getElementById("btn-splash-play").addEventListener("click", () => {
     stopSplashAnim();
-    let p = 0;
     const ensureSplash = lastGifts?.boot_splash?.active ? {} : { demo: true };
     sendCommand({ cmd: "gifts_set_boot_splash", ...ensureSplash, progress: 0 });
     elSplashProgress.value = "0";
     elSplashProgressVal.textContent = "0%";
+    const startMs = performance.now();
+    const durationMs = 500;
     splashAnimTimer = setInterval(() => {
-      p += 5;
-      if (p >= 100) {
+      const p = Math.min(1, (performance.now() - startMs) / durationMs);
+      const pct = Math.round(p * 100);
+      elSplashProgress.value = String(pct);
+      elSplashProgressVal.textContent = `${pct}%`;
+      sendCommand({ cmd: "gifts_set_boot_splash", progress: p });
+      if (p >= 1) {
         stopSplashAnim();
-        elSplashProgress.value = "100";
-        elSplashProgressVal.textContent = "100%";
-        sendCommand({ cmd: "gifts_set_boot_splash", progress: 1 });
-        return;
       }
-      elSplashProgress.value = String(p);
-      elSplashProgressVal.textContent = `${p}%`;
-      sendCommand({ cmd: "gifts_set_boot_splash", progress: p / 100 });
-    }, 34);
+    }, 16);
   });
 
   // Boot sequence

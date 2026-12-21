@@ -467,6 +467,16 @@ kbd {
   grid-area: 1 / 1;
 }
 
+.tab-panel[hidden] {
+  pointer-events: none;
+  z-index: 0;
+}
+
+.tab-panel:not([hidden]) {
+  position: relative;
+  z-index: 1;
+}
+
 .panel-card {
   background: var(--surface);
   border: 1px solid var(--border);

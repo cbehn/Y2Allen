@@ -1808,7 +1808,11 @@ impl SimState {
                 self.sync_gifts_to_model(0);
                 self.refresh_gifts_cache();
             }
-            Effect::GiftsApplySkin(skin_id) => {
+            Effect::GiftsApplySkin { skin_id, mark_seen } => {
+                if let Some(drop_id) = mark_seen {
+                    let _ = self.gifts.mark_seen(&drop_id);
+                    self.sync_gifts_to_model(0);
+                }
                 self.apply_gift_skin(&skin_id);
                 self.refresh_gifts_cache();
             }
@@ -2677,6 +2681,10 @@ impl SimState {
         if self.ui.observe(&self.model) {
             self.state_dirty = true;
         }
+        // Match real hardware (`main_loop/render.rs`): normalize focus before every draw.
+        let tracks = std::mem::take(&mut self.model.library.tracks);
+        self.ui.normalize(&mut self.model, &tracks);
+        self.model.library.tracks = tracks;
         self.sync_video_surface();
         let has_art = self.current_art_key() != 0;
         let mut quads = self.ui.draw(&self.model, &self.model.library.tracks, has_art);
