@@ -167,10 +167,6 @@ impl StoragePaths {
         self.data_root.join("subwave").join("config.toml")
     }
 
-    pub fn audiobookshelf_config_file(&self) -> PathBuf {
-        self.data_root.join("audiobookshelf").join("config.toml")
-    }
-
     pub fn gifts_dir(&self) -> PathBuf {
         self.data_root.join("gifts")
     }

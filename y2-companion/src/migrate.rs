@@ -46,7 +46,6 @@ pub fn run_migrate(paths: &StoragePaths) -> Result<MigrateResult, String> {
         paths.y2allen_dir(),
         paths.cron_dir(),
         paths.data_root.join("navidrome"),
-        paths.data_root.join("audiobookshelf"),
         paths.data_root.join("subwave"),
         paths.gifts_dir(),
         paths.gifts_drops_dir(),

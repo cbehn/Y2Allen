@@ -2,19 +2,12 @@
 
 use crate::storage::{self, StoragePaths};
 
-/// Run `sync` subcommands (`navidrome`, `podcasts`).
+/// Run `sync` subcommands (`navidrome`).
 pub fn sync_with_paths(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("navidrome") => crate::navidrome_sync::cmd_sync_navidrome(paths, &args[1..]),
-        Some("podcasts") => {
-            println!(
-                "y2-companion sync podcasts: scaffold ready (v1.1+ target={})",
-                storage::SD_PODCASTS_DIR
-            );
-            Ok(())
-        }
         Some("--help" | "-h") | None => {
-            println!("Usage: y2-companion sync <navidrome|podcasts>");
+            println!("Usage: y2-companion sync <navidrome>");
             Ok(())
         }
         Some(other) => Err(format!("unknown sync target: {other}")),

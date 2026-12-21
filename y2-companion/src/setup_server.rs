@@ -530,7 +530,6 @@ fn handle_connection(
             } else {
                 let suffix = match service.as_str() {
                     "subwave" => "/listen.pls",
-                    "audiobookshelf" => "/api/libraries",
                     _ => "",
                 };
                 probe_with_fallback(&url, &fallback, suffix, 4, session.encrypted)
@@ -678,20 +677,12 @@ fn save_homelab_configs(paths: &StoragePaths, req: &HttpRequest) -> Result<Strin
         upsert_flat_toml(&paths.navidrome_config_file(), &updates)?;
     }
 
-    let abs_url = extract_field(req, "abs_url");
-    let abs_fb = extract_field(req, "abs_fallback_url");
-    let abs_token = extract_field(req, "abs_token");
-    if !abs_url.is_empty() || !abs_token.is_empty() {
-        let mut updates: Vec<(&str, &str)> =
-            vec![("url", abs_url.trim()), ("fallback_url", abs_fb.trim())];
-        if !abs_token.is_empty() {
-            updates.push(("api_token", abs_token.trim()));
-        }
-        upsert_flat_toml(&paths.audiobookshelf_config_file(), &updates)?;
-    }
-
     let mut stations = Vec::new();
-    for idx in 0..4 {
+    let max_stations = extract_field(req, "station_count")
+        .parse::<usize>()
+        .unwrap_or(64)
+        .min(64);
+    for idx in 0..max_stations {
         let name = extract_field(req, &format!("station_{idx}_name"));
         let url = normalize_http_url(&extract_field(req, &format!("station_{idx}_url")));
         let fb = normalize_http_url(&extract_field(req, &format!("station_{idx}_fallback_url")));
@@ -954,19 +945,13 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
     let banner = transport_banner_html(session);
     let esc_tok = html_escape(token);
     let nav = read_flat_toml(&paths.navidrome_config_file());
-    let abs = read_flat_toml(&paths.audiobookshelf_config_file());
     let stations = read_subwave_stations(paths);
     let nav_pass_ph = if nav.password.is_empty() {
         "Local Navidrome password"
     } else {
         "Saved — leave blank to keep"
     };
-    let abs_tok_ph = if abs.api_token.is_empty() {
-        "Audiobookshelf API token"
-    } else {
-        "Saved — leave blank to keep"
-    };
-    let slot_count = (stations.len() + 1).clamp(2, 4);
+    let slot_count = stations.len().max(2);
     let mut stations_html = String::new();
     for idx in 0..slot_count {
         let st = stations.get(idx).cloned().unwrap_or_default();
@@ -977,10 +962,15 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
             _ => "https://stream.example.com",
         };
         stations_html.push_str(&format!(
-            "<input name=\"station_{idx}_name\" value=\"{}\" placeholder=\"Station {num} Name\">\
-            <input name=\"station_{idx}_url\" value=\"{}\" placeholder=\"{url_ph}\">\
-            <input name=\"station_{idx}_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
-            <button type=\"button\" class=\"test\" onclick=\"probe('subwave','station_{idx}_url','station_{idx}_fallback_url','s{idx}_res')\">Test Stream {num}</button><div id=\"s{idx}_res\"></div>",
+            "<div class=\"station\">\
+            <label for=\"station_{idx}_name\">Station {num} Name</label>\
+            <input id=\"station_{idx}_name\" name=\"station_{idx}_name\" value=\"{}\" placeholder=\"Station {num} Name\">\
+            <label for=\"station_{idx}_url\">Station {num} Primary URL (Tailscale)</label>\
+            <input id=\"station_{idx}_url\" name=\"station_{idx}_url\" value=\"{}\" placeholder=\"{url_ph}\">\
+            <label for=\"station_{idx}_fallback_url\">Station {num} Fallback URL (Home Network, optional)</label>\
+            <input id=\"station_{idx}_fallback_url\" name=\"station_{idx}_fallback_url\" value=\"{}\" placeholder=\"Optional home network URL\">\
+            <button type=\"button\" class=\"test\" onclick=\"probe('subwave','station_{idx}_url','station_{idx}_fallback_url','s{idx}_res')\">Test Stream {num}</button><div id=\"s{idx}_res\"></div>\
+            </div>",
             html_escape(&st.name),
             html_escape(&st.url),
             html_escape(&st.fallback_url),
@@ -988,31 +978,29 @@ fn render_homelab_html(paths: &StoragePaths, session: &SessionMeta, token: &str)
     }
 
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Y2Allen Home Lab Setup</title><style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:1.5rem auto;padding:0 1rem;background:#111;color:#eee}}fieldset{{border:1px solid #2a2a2a;border-radius:10px;padding:1rem;margin:1rem 0}}legend{{font-weight:600;padding:0 .4rem}}.banner{{padding:.6rem .8rem;border-radius:8px;margin-bottom:1rem;font-size:.9rem}}.ok{{background:#143d27;color:#9ff3c0}}.warn{{background:#47310f;color:#ffd58a}}input,button{{width:100%;padding:.65rem;margin:.35rem 0;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;box-sizing:border-box}}button{{background:#2e7cf6;border:0;font-weight:600;cursor:pointer}}.test{{background:#2d333b}}</style></head><body><h1>Home Lab Setup</h1>{banner}<form method=\"post\" action=\"/api/save?t={esc_tok}\">\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Y2Allen Home Lab Setup</title><style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:1.5rem auto;padding:0 1rem;background:#111;color:#eee}}fieldset{{border:1px solid #2a2a2a;border-radius:10px;padding:1rem;margin:1rem 0}}legend{{font-weight:600;padding:0 .4rem}}label{{display:block;font-size:.82rem;color:#aaa;margin-top:.55rem}}.station{{border-top:1px solid #2a2a2a;padding-top:.5rem;margin-top:.75rem}}.station:first-child{{border-top:0;padding-top:0;margin-top:0}}.banner{{padding:.6rem .8rem;border-radius:8px;margin-bottom:1rem;font-size:.9rem}}.ok{{background:#143d27;color:#9ff3c0}}.warn{{background:#47310f;color:#ffd58a}}input,button{{width:100%;padding:.65rem;margin:.25rem 0 .35rem;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;box-sizing:border-box}}button{{background:#2e7cf6;border:0;font-weight:600;cursor:pointer}}.test{{background:#2d333b}}</style></head><body><h1>Home Lab Setup</h1>{banner}<form method=\"post\" action=\"/api/save?t={esc_tok}\">\
         <fieldset><legend>Navidrome</legend>\
-        <input name=\"navidrome_url\" value=\"{}\" placeholder=\"https://navidrome.homeport.fyi\">\
-        <input name=\"navidrome_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
-        <input name=\"navidrome_username\" value=\"{}\" placeholder=\"Username\">\
-        <input type=\"password\" name=\"navidrome_password\" value=\"\" placeholder=\"{nav_pass_ph}\">\
+        <label for=\"navidrome_url\">Primary URL (Tailscale)</label>\
+        <input id=\"navidrome_url\" name=\"navidrome_url\" value=\"{}\" placeholder=\"https://navidrome.homeport.fyi\">\
+        <label for=\"navidrome_fallback_url\">Fallback URL (Home Network, optional)</label>\
+        <input id=\"navidrome_fallback_url\" name=\"navidrome_fallback_url\" value=\"{}\" placeholder=\"Optional home network URL\">\
+        <label for=\"navidrome_username\">Username</label>\
+        <input id=\"navidrome_username\" name=\"navidrome_username\" value=\"{}\" placeholder=\"Username\">\
+        <label for=\"navidrome_password\">Local Password</label>\
+        <input id=\"navidrome_password\" type=\"password\" name=\"navidrome_password\" value=\"\" placeholder=\"{nav_pass_ph}\">\
         <button type=\"button\" class=\"test\" onclick=\"probe('navidrome','navidrome_url','navidrome_fallback_url','nav_res')\">Test Connection</button><div id=\"nav_res\"></div>\
         </fieldset>\
         <fieldset id=\"radio\"><legend>SUB/WAVE Radio</legend>\
-        {stations_html}\
-        </fieldset>\
-        <fieldset><legend>Audiobookshelf (v1.1+)</legend>\
-        <input name=\"abs_url\" value=\"{}\" placeholder=\"https://podcasts.homeport.fyi\">\
-        <input name=\"abs_fallback_url\" value=\"{}\" placeholder=\"Optional fallback URL\">\
-        <input type=\"password\" name=\"abs_token\" value=\"\" placeholder=\"{abs_tok_ph}\">\
-        <button type=\"button\" class=\"test\" onclick=\"probe('audiobookshelf','abs_url','abs_fallback_url','abs_res')\">Test Connection</button><div id=\"abs_res\"></div>\
+        <input type=\"hidden\" id=\"station_count\" name=\"station_count\" value=\"{slot_count}\">\
+        <div id=\"stations\">{stations_html}</div>\
+        <button type=\"button\" class=\"test\" onclick=\"addStation()\">+ Add Station</button>\
         </fieldset>\
         <button type=\"submit\">Save &amp; Close</button></form>\
-        <script>async function probe(svc,u,fb,out){{const el=document.getElementById(out);el.textContent='Testing...';const body={{service:svc,url:document.querySelector('[name='+u+']').value,fallback_url:document.querySelector('[name='+fb+']').value}};if(svc==='navidrome'){{body.username=document.querySelector('[name=navidrome_username]').value;body.password=document.querySelector('[name=navidrome_password]').value;}}const r=await fetch('/api/test?t={esc_tok}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});const j=await r.json();el.textContent=j.state+' ('+j.detail+')';}}</script>\
+        <script>let nextIdx={slot_count};function addStation(){{const i=nextIdx++;const n=i+1;const wrap=document.createElement('div');wrap.className='station';wrap.innerHTML='<label for=\"station_'+i+'_name\">Station '+n+' Name</label><input id=\"station_'+i+'_name\" name=\"station_'+i+'_name\" placeholder=\"Station '+n+' Name\"><label for=\"station_'+i+'_url\">Station '+n+' Primary URL (Tailscale)</label><input id=\"station_'+i+'_url\" name=\"station_'+i+'_url\" placeholder=\"https://stream.example.com\"><label for=\"station_'+i+'_fallback_url\">Station '+n+' Fallback URL (Home Network, optional)</label><input id=\"station_'+i+'_fallback_url\" name=\"station_'+i+'_fallback_url\" placeholder=\"Optional home network URL\"><button type=\"button\" class=\"test\" onclick=\"probe(\\'subwave\\',\\'station_'+i+'_url\\',\\'station_'+i+'_fallback_url\\',\\'s'+i+'_res\\')\">Test Stream '+n+'</button><div id=\"s'+i+'_res\"></div>';document.getElementById('stations').appendChild(wrap);document.getElementById('station_count').value=nextIdx;}}async function probe(svc,u,fb,out){{const el=document.getElementById(out);el.textContent='Testing...';const body={{service:svc,url:document.querySelector('[name='+u+']').value,fallback_url:document.querySelector('[name='+fb+']').value}};if(svc==='navidrome'){{body.username=document.querySelector('[name=navidrome_username]').value;body.password=document.querySelector('[name=navidrome_password]').value;}}const r=await fetch('/api/test?t={esc_tok}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});const j=await r.json();el.textContent=j.state+' ('+j.detail+')';}}</script>\
         </body></html>",
         html_escape(&nav.url),
         html_escape(&nav.fallback_url),
         html_escape(&nav.username),
-        html_escape(&abs.url),
-        html_escape(&abs.fallback_url),
     )
 }
 
@@ -1110,6 +1098,10 @@ mod tests {
         assert!(form_resp.contains("200 OK"));
         assert!(!form_resp.contains("top-secret-pw"));
         assert!(form_resp.contains("Saved"));
+        assert!(form_resp.contains("Primary URL (Tailscale)"));
+        assert!(form_resp.contains("Fallback URL (Home Network, optional)"));
+        assert!(form_resp.contains("Station 1 Primary URL (Tailscale)"));
+        assert!(form_resp.contains("Station 1 Fallback URL (Home Network, optional)"));
 
         // Save updated URL with blank password (must preserve existing password).
         let save_body = "navidrome_url=https%3A%2F%2Fnavidrome.homeport.fyi&navidrome_username=allen&navidrome_password=&station_0_name=Radio&station_0_url=https%3A%2F%2Fradio.homeport.fyi";
@@ -1216,6 +1208,67 @@ mod tests {
         let save_resp = http_raw(addr, &save_req);
         assert!(save_resp.contains("200 OK"));
         handle.join().unwrap();
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn setup_server_renders_and_saves_more_than_four_stations() {
+        let paths = temp_paths("many_stations");
+        let existing: Vec<RadioStation> = (0..6)
+            .map(|i| RadioStation {
+                name: format!("Station {}", i + 1),
+                url: format!("https://s{}.example.com", i + 1),
+                fallback_url: String::new(),
+            })
+            .collect();
+        write_subwave_stations(&paths, &existing).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let paths_srv = paths.clone();
+        let handle = thread::spawn(move || {
+            run_setup_server(
+                &paths_srv,
+                SetupOptions {
+                    mode: "homelab".into(),
+                    port: 0,
+                    timeout_secs: 15,
+                    bind_ip: Some("127.0.0.1".parse().unwrap()),
+                },
+                Some(&|addr, tok, _code| {
+                    let _ = tx.send((addr, tok.to_string()));
+                }),
+            )
+            .unwrap();
+        });
+
+        let (addr, token) = rx.recv().unwrap();
+        let form_req = format!("GET /setup?t={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let form_resp = http_raw(addr, &form_req);
+        assert!(form_resp.contains("Station 6 Primary URL (Tailscale)"));
+        assert!(form_resp.contains("+ Add Station"));
+        assert!(form_resp.contains("name=\"station_count\" value=\"6\""));
+
+        let mut parts = vec!["station_count=6".to_string()];
+        for i in 0..6 {
+            parts.push(format!("station_{i}_name=S{}", i + 1));
+            parts.push(format!(
+                "station_{i}_url=https%3A%2F%2Fs{}.example.com",
+                i + 1
+            ));
+        }
+        let save_body = parts.join("&");
+        let save_req = format!(
+            "POST /api/save?t={token} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{}",
+            save_body.len(),
+            save_body
+        );
+        let save_resp = http_raw(addr, &save_req);
+        assert!(save_resp.contains("200 OK"));
+        handle.join().unwrap();
+
+        let saved = read_subwave_stations(&paths);
+        assert_eq!(saved.len(), 6);
+        assert_eq!(saved[5].name, "S6");
         let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }
 }

@@ -78,7 +78,6 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
     let storage = inspect_sd_storage(paths);
 
     let nav_cfg = read_flat_toml(&paths.navidrome_config_file());
-    let abs_cfg = read_flat_toml(&paths.audiobookshelf_config_file());
     let stations = read_subwave_stations(paths);
     let first_station = stations.first().cloned().unwrap_or_default();
 
@@ -87,14 +86,6 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
         &nav_cfg.url,
         &nav_cfg.fallback_url,
         "/rest/ping.view?f=json&v=1.16.1&c=y2allen",
-        probe_services && online,
-        ts.connected,
-        travel_state.travel_mode,
-    );
-    let abs_state = classify_service_state(
-        &abs_cfg.url,
-        &abs_cfg.fallback_url,
-        "/api/libraries",
         probe_services && online,
         ts.connected,
         travel_state.travel_mode,
@@ -109,7 +100,7 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
     );
 
     format!(
-        "{{\"wifi\":{{\"state\":\"{}\",\"ssid\":\"{}\",\"ip\":\"{}\"}},\"tailscale\":{},\"ssh\":{},\"travel_mode\":{},\"power\":{{\"battery_percent\":{},\"charging_state\":\"{}\",\"usb_mode\":\"{}\"}},\"clock\":{},\"storage\":{},\"services\":{{\"navidrome\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"audiobookshelf\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"subwave\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"station_count\":{}}}}}}}",
+        "{{\"wifi\":{{\"state\":\"{}\",\"ssid\":\"{}\",\"ip\":\"{}\"}},\"tailscale\":{},\"ssh\":{},\"travel_mode\":{},\"power\":{{\"battery_percent\":{},\"charging_state\":\"{}\",\"usb_mode\":\"{}\"}},\"clock\":{},\"storage\":{},\"services\":{{\"navidrome\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"last_sync\":\"{}\"}},\"subwave\":{{\"configured\":{},\"url\":\"{}\",\"state\":\"{}\",\"station_count\":{}}}}}}}",
         json_escape(&wifi_state),
         json_escape(&wifi_ssid),
         json_escape(&wifi_ip),
@@ -125,10 +116,6 @@ pub fn build_full_status_json(paths: &StoragePaths, probe_services: bool) -> Str
         json_escape(&nav_cfg.url),
         json_escape(nav_state),
         json_escape(&nav_cfg.last_sync),
-        !abs_cfg.url.is_empty(),
-        json_escape(&abs_cfg.url),
-        json_escape(abs_state),
-        json_escape(&abs_cfg.last_sync),
         !stations.is_empty(),
         json_escape(&first_station.url),
         json_escape(subwave_state),

@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::storage::{write_atomic, StoragePaths};
 
-/// Generic service configuration (`navidrome` / `audiobookshelf`).
+/// Generic service configuration (`navidrome`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceConfig {
     pub url: String,

@@ -117,7 +117,7 @@ Usage:
   y2-restore [args...]
 
 Commands:
-  sync         Sync Navidrome music or Audiobookshelf podcasts
+  sync         Sync Navidrome music
   navidrome    Inspect status, settings, plan, or start/cancel Navidrome sync
   gifts        Check, list, mark-seen, dry-run test, or fetch surprise drops
   setup        Run SSH key pairing or Home Lab Setup HTTP server
