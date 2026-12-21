@@ -1566,32 +1566,37 @@ impl SimState {
             } => {
                 if clear.unwrap_or(false) {
                     self.gifts.clear_boot_splash();
+                    self.refresh_gifts_cache();
+                    self.state_dirty = true;
                 } else if demo.unwrap_or(false) {
-                    self.gifts
-                        .set_boot_splash_demo(progress.unwrap_or(self.gifts.boot_splash.progress));
+                    self.gifts.set_boot_splash_demo(progress.unwrap_or(0.0));
+                    self.refresh_gifts_cache();
+                    self.state_dirty = true;
                 } else if let Some(raw_path) = path {
                     match self.translate_path(&raw_path) {
                         Ok(resolved) => {
                             if let Err(err) = self.gifts.set_boot_splash_file(
                                 &resolved,
                                 raw_path,
-                                progress.unwrap_or(self.gifts.boot_splash.progress),
+                                progress.unwrap_or(0.0),
                             ) {
                                 self.ui.flash(format!("Splash error: {err}"));
                             }
                         }
                         Err(err) => {
-                            self.gifts.boot_splash.error = Some(err.clone());
-                            self.gifts.boot_splash.active = false;
+                            self.gifts.set_boot_splash_error(raw_path, err.clone());
                             self.ui.flash(err);
                         }
                     }
+                    self.refresh_gifts_cache();
+                    self.state_dirty = true;
                 } else if let Some(p) = progress {
-                    self.gifts.set_boot_splash_progress(p);
+                    if self.gifts.set_boot_splash_progress(p) {
+                        self.refresh_gifts_cache();
+                        self.state_dirty = true;
+                    }
                 }
-                self.refresh_gifts_cache();
                 self.dirty = true;
-                self.state_dirty = true;
             }
         }
         self.redraw();

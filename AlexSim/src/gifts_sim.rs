@@ -1101,6 +1101,20 @@ impl GiftsSim {
         }
     }
 
+    pub fn set_boot_splash_error(&mut self, raw_label: String, err: String) {
+        let next_rev = self.boot_splash.image_rev.wrapping_add(1);
+        self.boot_splash = BootSplashState {
+            active: false,
+            path: Some(raw_label),
+            source: "none".into(),
+            rgba: None,
+            progress: self.boot_splash.progress,
+            error: Some(err),
+            image_rev: next_rev,
+        };
+        self.bump_rev();
+    }
+
     pub fn set_boot_splash_demo(&mut self, progress: f32) {
         let rgba = generate_demo_splash(MAX_BANNER_W, MAX_BANNER_H);
         let next_rev = self.boot_splash.image_rev.wrapping_add(1);
@@ -1116,17 +1130,34 @@ impl GiftsSim {
         self.bump_rev();
     }
 
-    pub fn set_boot_splash_progress(&mut self, progress: f32) {
-        self.boot_splash.progress = progress.clamp(0.0, 1.0);
-        if self.boot_splash.rgba.is_some() {
+    /// Update dissolve progress (`0.0` splash -> `1.0` UI).
+    ///
+    /// Returns `true` when the workbench DTO should refresh (when `active` flips
+    /// on or progress reaches an endpoint `0.0` / `1.0`), avoiding full DTO
+    /// rebuilds on every 60 Hz animation frame.
+    pub fn set_boot_splash_progress(&mut self, progress: f32) -> bool {
+        let clamped = progress.clamp(0.0, 1.0);
+        let prev = self.boot_splash.progress;
+        self.boot_splash.progress = clamped;
+        let activated = if self.boot_splash.rgba.is_some() && !self.boot_splash.active {
             self.boot_splash.active = true;
+            true
+        } else {
+            false
+        };
+        let endpoint = (clamped == 0.0 || clamped == 1.0) && clamped != prev;
+        if activated || endpoint {
+            self.bump_rev();
+            return true;
         }
-        self.bump_rev();
+        false
     }
 
     pub fn clear_boot_splash(&mut self) {
-        self.boot_splash.active = false;
-        self.bump_rev();
+        if self.boot_splash.active {
+            self.boot_splash.active = false;
+            self.bump_rev();
+        }
     }
 
     fn resolve_banner_file(&self, raw: &str) -> Option<PathBuf> {

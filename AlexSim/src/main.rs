@@ -349,6 +349,67 @@ mod tests {
     }
 
     #[test]
+    fn boot_splash_load_error_and_dissolve_progress_stay_in_sync() {
+        let mut s = SimState::new();
+        // Start with demo splash at 0% (opaque Tex::Video quad).
+        s.handle_command(SimCommand::GiftsSetBootSplash {
+            path: None,
+            demo: Some(true),
+            progress: Some(0.0),
+            clear: None,
+        });
+        assert!(s.gifts_dto().boot_splash.active);
+        let rev_after_load = s.state_dto().gifts_rev;
+        let state_after_load = s.state_dto().state_rev;
+
+        // Intermediate progress ticks animate alpha without churning gifts_rev/state_rev.
+        s.handle_command(SimCommand::GiftsSetBootSplash {
+            path: None,
+            demo: None,
+            progress: Some(0.5),
+            clear: None,
+        });
+        assert_eq!(s.state_dto().gifts_rev, rev_after_load);
+        assert_eq!(s.state_dto().state_rev, state_after_load);
+        let frame_mid = s.frame_bytes();
+        let qn = u32::from_le_bytes(frame_mid[20..24].try_into().unwrap()) as usize;
+        let mut off = 48;
+        let mut mid_video_alpha = None;
+        for _ in 0..qn {
+            let tex = frame_mid[off];
+            let has_warp = frame_mid[off + 1];
+            let col = u32::from_le_bytes(frame_mid[off + 4..off + 8].try_into().unwrap());
+            if tex == 10 {
+                mid_video_alpha = Some(col & 0xff);
+            }
+            off += 40 + if has_warp != 0 { 48 } else { 0 };
+        }
+        let a = mid_video_alpha.expect("expected Tex::Video quad at 50%");
+        assert!(a > 0 && a < 255, "expected blended alpha at 50%, got {a}");
+
+        // Loading a missing path immediately updates gifts_dto with error + active=false
+        // and clears cached rgba so dragging progress cannot resurrect the old splash.
+        s.handle_command(SimCommand::GiftsSetBootSplash {
+            path: Some("/nonexistent/splash.png".into()),
+            demo: None,
+            progress: Some(0.0),
+            clear: None,
+        });
+        assert!(!s.gifts_dto().boot_splash.active);
+        assert!(s.gifts_dto().boot_splash.error.is_some());
+        let err_flags = u32::from_le_bytes(s.frame_bytes()[40..44].try_into().unwrap());
+        assert_eq!(err_flags & (1 << 6), 0);
+
+        s.handle_command(SimCommand::GiftsSetBootSplash {
+            path: None,
+            demo: None,
+            progress: Some(0.0),
+            clear: None,
+        });
+        assert!(!s.gifts_dto().boot_splash.active);
+    }
+
+    #[test]
     fn gifts_workspace_validates_missing_materials_saves_and_hot_reloads() {
         let root = std::env::temp_dir().join(format!("alexsim-gifts-ws-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

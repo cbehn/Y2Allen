@@ -182,6 +182,7 @@
       this.skinFetching = false;
       this.video = null;
       this.videoRevLoaded = -1;
+      this.videoRevWanted = -1;
       this.videoFetching = false;
       this.covers = new Map();
       this.coverInflight = new Set();
@@ -272,9 +273,11 @@
     }
 
     ensureVideo(videoRev) {
+      this.videoRevWanted = videoRev;
       if (videoRev === this.videoRevLoaded || this.videoFetching) return;
       this.videoFetching = true;
-      fetch("/api/video.rgba")
+      let shouldRetry = false;
+      fetch(`/api/video.rgba?rev=${encodeURIComponent(videoRev)}`)
         .then(async (res) => {
           if (!res.ok) return;
           const w = Number(res.headers.get("X-Width") || 0);
@@ -290,10 +293,14 @@
             this.videoRevLoaded = actualRev;
             this.onUpdate("video");
           }
+          shouldRetry = this.videoRevWanted !== this.videoRevLoaded;
         })
         .catch(() => {})
         .finally(() => {
           this.videoFetching = false;
+          if (shouldRetry && this.videoRevWanted !== videoRev) {
+            this.ensureVideo(this.videoRevWanted);
+          }
         });
     }
 
@@ -339,6 +346,8 @@
       }
       this.isWebGL2 = typeof WebGL2RenderingContext !== "undefined" && this.gl instanceof WebGL2RenderingContext;
       this.gpuCache = new WeakMap();
+      this.lastVideoEntry = null;
+      this.lastVideoGpu = null;
       this.init();
     }
 
@@ -475,7 +484,14 @@
           cropUnit = true;
           break;
         case TEX_VIDEO:
-          gpu = this.getGpuTex(this.textures.video, false);
+          if (this.lastVideoEntry !== this.textures.video) {
+            if (this.lastVideoGpu) {
+              this.gl.deleteTexture(this.lastVideoGpu.tex);
+            }
+            this.lastVideoEntry = this.textures.video;
+            this.lastVideoGpu = this.getGpuTex(this.textures.video, false);
+          }
+          gpu = this.lastVideoGpu;
           cropUnit = true;
           break;
         default:
@@ -719,7 +735,8 @@
   let fetchingGifts = false;
   let giftsEditorDirty = false;
   let giftsEditorDropId = null;
-  let splashAnimTimer = null;
+  let splashAnimFrame = null;
+  let splashDragging = false;
   let ws = null;
   let reconnectTimer = null;
   let fpsCount = 0;
@@ -1806,7 +1823,7 @@
       : "Off";
     elSplashStatus.className = bs.active ? "pill pill-ok" : "pill";
     const pct = Math.round((bs.progress || 0) * 100);
-    if (!splashAnimTimer) {
+    if (!splashAnimFrame && !splashDragging) {
       elSplashProgress.value = String(pct);
       elSplashProgressVal.textContent = `${pct}%`;
     }
@@ -1927,25 +1944,47 @@
   });
 
   function stopSplashAnim() {
-    if (splashAnimTimer) {
-      clearInterval(splashAnimTimer);
-      splashAnimTimer = null;
+    if (splashAnimFrame !== null) {
+      cancelAnimationFrame(splashAnimFrame);
+      splashAnimFrame = null;
     }
   }
-  document.getElementById("btn-splash-load").addEventListener("click", () => {
+  function setSplashSliderUi(p) {
+    const pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
+    elSplashProgress.value = String(pct);
+    elSplashProgressVal.textContent = `${pct}%`;
+  }
+  function loadSplashFromInput() {
     stopSplashAnim();
-    const path = elSplashPath.value.trim();
-    if (path) {
-      sendCommand({ cmd: "gifts_set_boot_splash", path, progress: Number(elSplashProgress.value) / 100 });
+    let path = elSplashPath.value.trim();
+    if ((path.startsWith("\"") && path.endsWith("\"")) || (path.startsWith("'") && path.endsWith("'"))) {
+      path = path.slice(1, -1).trim();
+    }
+    if (!path) return;
+    setSplashSliderUi(0);
+    sendCommand({ cmd: "gifts_set_boot_splash", path, progress: 0 });
+  }
+  document.getElementById("btn-splash-load").addEventListener("click", loadSplashFromInput);
+  elSplashPath.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      loadSplashFromInput();
     }
   });
   document.getElementById("btn-splash-demo").addEventListener("click", () => {
     stopSplashAnim();
-    sendCommand({ cmd: "gifts_set_boot_splash", demo: true, progress: Number(elSplashProgress.value) / 100 });
+    setSplashSliderUi(0);
+    sendCommand({ cmd: "gifts_set_boot_splash", demo: true, progress: 0 });
   });
   document.getElementById("btn-splash-clear").addEventListener("click", () => {
     stopSplashAnim();
     sendCommand({ cmd: "gifts_set_boot_splash", clear: true });
+  });
+  elSplashProgress.addEventListener("pointerdown", () => {
+    splashDragging = true;
+  });
+  window.addEventListener("pointerup", () => {
+    splashDragging = false;
   });
   elSplashProgress.addEventListener("input", () => {
     stopSplashAnim();
@@ -1955,22 +1994,23 @@
   });
   document.getElementById("btn-splash-play").addEventListener("click", () => {
     stopSplashAnim();
-    const ensureSplash = lastGifts?.boot_splash?.active ? {} : { demo: true };
+    const bs = lastGifts?.boot_splash;
+    const ensureSplash = bs?.active ? {} : { demo: true };
+    setSplashSliderUi(0);
     sendCommand({ cmd: "gifts_set_boot_splash", ...ensureSplash, progress: 0 });
-    elSplashProgress.value = "0";
-    elSplashProgressVal.textContent = "0%";
     const startMs = performance.now();
     const durationMs = 500;
-    splashAnimTimer = setInterval(() => {
-      const p = Math.min(1, (performance.now() - startMs) / durationMs);
-      const pct = Math.round(p * 100);
-      elSplashProgress.value = String(pct);
-      elSplashProgressVal.textContent = `${pct}%`;
+    const step = (now) => {
+      const p = Math.min(1, Math.max(0, (now - startMs) / durationMs));
+      setSplashSliderUi(p);
       sendCommand({ cmd: "gifts_set_boot_splash", progress: p });
       if (p >= 1) {
-        stopSplashAnim();
+        splashAnimFrame = null;
+        return;
       }
-    }, 16);
+      splashAnimFrame = requestAnimationFrame(step);
+    };
+    splashAnimFrame = requestAnimationFrame(step);
   });
 
   // Boot sequence

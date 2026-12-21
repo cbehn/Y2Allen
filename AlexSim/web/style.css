@@ -168,6 +168,26 @@ textarea:focus-visible {
   gap: 12px;
 }
 
+@media (min-width: 981px) {
+  .device-column {
+    position: sticky;
+    inset-block-start: 16px;
+  }
+}
+
+@media (min-width: 981px) and (max-height: 880px) {
+  .device-column {
+    max-block-size: calc(100dvb - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    padding-inline: 14px;
+    margin-inline: -14px;
+    padding-block-end: 12px;
+  }
+}
+
 .side-buttons {
   width: 528px;
   max-width: 100%;
