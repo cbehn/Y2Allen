@@ -1,6 +1,6 @@
 use reborn_core::playlist::{Playlist, PlaylistEntry};
 use reborn_core::platform::{BatteryState, ChargingState, Fact, LowBattery, NetworkSecurity, UsbTransfer};
-use reborn_core::{books, AlbumView, AppModel, MediaSource, PlaybackState, RadioStation, Source, Track};
+use reborn_core::{AlbumView, AppModel, MediaSource, PlaybackState, RadioStation, Source, Track};
 use reborn_platform::{client, fm};
 use reborn_ui::{BluetoothDeviceView, BluetoothView, FmView, LastFmView, NetworkView, RadioCategory, RadioView, Ui, WifiStatus, WifiView};
 use serde_json::json;
@@ -107,102 +107,6 @@ pub fn build_music_tracks() -> Vec<Track> {
         }
     }
     out
-}
-
-fn add_audiobooks(m: &mut AppModel) {
-    let base = m.library.tracks[0].clone();
-    let part = |id: i64, title: &str, album: &str, author: &str, path: &str, ms: u64| {
-        let mut t = Track {
-            id,
-            source_id: "internal".into(),
-            title: title.into(),
-            album: album.into(),
-            artist: author.into(),
-            album_artist: author.into(),
-            path: path.into(),
-            filename: path.rsplit('/').next().unwrap_or(title).into(),
-            size: id as u64 * 1_000_000,
-            duration_ms: ms,
-            codec: "mp3".into(),
-            sample_rate: 44_100,
-            channels: 2,
-            bitrate: 128_000,
-            artwork: true,
-            online: true,
-            genre: String::new(),
-            ..base.clone()
-        };
-        t.book = books::is_book(&t);
-        t
-    };
-
-    let momo = "/media/internal/music/Hörbücher/Michael Ende/Momo";
-    for n in 1..=3 {
-        m.library.tracks.push(part(
-            900 + n,
-            &format!("Momo – Teil {n}"),
-            "Momo",
-            "Michael Ende",
-            &format!("{momo}/0{n}.mp3"),
-            2_400_000,
-        ));
-    }
-
-    let dune = "/media/internal/music/Audiobooks/Dune.m4b";
-    m.library.tracks.push(part(
-        910,
-        "Dune",
-        "Dune",
-        "Frank Herbert",
-        dune,
-        75_600_000,
-    ));
-    m.library.tracks.push(part(
-        911,
-        "The Hobbit",
-        "The Hobbit",
-        "J. R. R. Tolkien",
-        "/media/internal/music/Audiobooks/The Hobbit.m4b",
-        40_000_000,
-    ));
-
-    let titles = [
-        "Opening Credits",
-        "Book One: Dune",
-        "Arrakis",
-        "The Sietch",
-        "Muad'Dib",
-        "Book Two: Muad'Dib",
-        "The Water of Life",
-        "Book Three: The Prophet",
-        "End Credits",
-    ];
-    let step = 75_600_000 / titles.len() as u64;
-    m.library.chapters.insert(
-        dune.into(),
-        titles
-            .iter()
-            .enumerate()
-            .map(|(n, t)| books::ChapterMark {
-                start_ms: n as u64 * step,
-                end_ms: (n as u64 + 1) * step,
-                title: (*t).into(),
-            })
-            .collect(),
-    );
-
-    let tracks = m.library.tracks.clone();
-    let all = books::books(&tracks);
-    if let Some(momo_book) = all.iter().find(|b| b.title == "Momo") {
-        let now = 1_792_600_000;
-        m.library
-            .shelf
-            .record(momo_book, &tracks, 1, 1_200_000, 1.0, now - 3_600);
-    }
-    if let Some(hobbit) = all.iter().find(|b| b.title == "The Hobbit") {
-        let now = 1_792_600_000;
-        m.library.shelf.set_finished(hobbit, &tracks, true, now - 86_400);
-    }
 }
 
 pub fn build_playlists() -> Vec<Playlist> {
@@ -458,7 +362,6 @@ pub fn initial_model_and_ui() -> (AppModel, Ui) {
         ..Default::default()
     };
     m.library.tracks = music.clone();
-    add_audiobooks(&mut m);
     m.replace_queue(music[..6].to_vec(), 0).ok();
     m.queue_source = "Night Drive".into();
     m.position_ms = 42_000;
