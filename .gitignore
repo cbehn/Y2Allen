@@ -1,5 +1,6 @@
 # Layer 2 & Layer 3 private data (strictly local, never committed)
 private/
+custom and unlocks/
 media-staging/
 curation/private/
 
