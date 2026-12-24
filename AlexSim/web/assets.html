@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Skin Assets — AlexSim</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/assets.css" />
+  </head>
+  <body>
+    <div class="app-shell assets-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>AlexSim</h1>
+            <p class="subtitle">Skin Assets &amp; Change Request Inspector</p>
+          </div>
+        </div>
+        <nav class="topbar-nav" aria-label="Primary">
+          <a class="nav-link" href="/">Simulator</a>
+          <a class="nav-link" href="/assets" aria-current="page">Skin Assets</a>
+        </nav>
+        <div class="topbar-meta">
+          <span id="assets-status-pill" class="pill pill-warn">Loading…</span>
+          <div class="studio-theme-group" role="group" aria-label="Workbench appearance">
+            <button type="button" class="btn-chip" data-studio-theme="auto" aria-pressed="true">Auto</button>
+            <button type="button" class="btn-chip" data-studio-theme="dark" aria-pressed="false">Dark</button>
+            <button type="button" class="btn-chip" data-studio-theme="light" aria-pressed="false">Light</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="assets-main">
+        <!-- Control Header Card -->
+        <section class="panel-card assets-header-card" aria-label="Skin selection and filters">
+          <div class="skin-picker-row">
+            <div class="skin-select-wrap">
+              <label for="skin-select" class="field-label-sm">Inspecting Skin</label>
+              <select id="skin-select" aria-label="Select skin to inspect"></select>
+            </div>
+            <div class="chip-wrap skin-actions">
+              <button type="button" class="btn-primary" id="btn-activate-skin">Activate in Simulator</button>
+              <button type="button" class="btn-secondary" id="btn-refresh-assets">Refresh</button>
+              <a id="link-view-manifest" class="btn-secondary nav-action-link" href="#" target="_blank" rel="noopener" hidden>View skin.json</a>
+            </div>
+          </div>
+
+          <div class="skin-meta-bar">
+            <div class="skin-identity">
+              <div class="skin-title-row">
+                <h2 id="skin-title">Loading skin…</h2>
+                <span id="badge-active" class="pill pill-ok" hidden>Active in Sim</span>
+                <span id="badge-cover-shape" class="pill" hidden></span>
+                <span id="badge-format" class="pill" hidden></span>
+              </div>
+              <p id="skin-author-desc" class="muted"></p>
+              <div id="skin-dir-row" class="skin-dir-row" hidden>
+                <span id="skin-dir-text" class="mono muted-sm"></span>
+                <button type="button" class="btn-chip" id="btn-copy-dir">Copy Path</button>
+              </div>
+            </div>
+            <div class="summary-strip" id="summary-strip"></div>
+          </div>
+
+          <div id="skin-problem" class="alert-box alert-error" hidden></div>
+          <div id="skin-warnings" class="alert-box alert-warn" hidden></div>
+
+          <hr class="divider" />
+
+          <div class="controls-bar">
+            <div class="search-wrap">
+              <label for="asset-search" class="field-label-sm">Search Assets</label>
+              <input
+                id="asset-search"
+                type="search"
+                placeholder="Filter by key, path, hex, icon slot, screen, or part…"
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="control-group">
+              <span class="field-label-sm">Preview Backdrop</span>
+              <div class="segmented" role="group" aria-label="Preview backdrop">
+                <button type="button" class="seg-btn" data-backdrop="checker" aria-pressed="true">Checker</button>
+                <button type="button" class="seg-btn" data-backdrop="skin" aria-pressed="false">Skin BG</button>
+                <button type="button" class="seg-btn" data-backdrop="dark" aria-pressed="false">Dark</button>
+                <button type="button" class="seg-btn" data-backdrop="light" aria-pressed="false">Light</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <span class="field-label-sm">Zoom</span>
+              <div class="segmented" role="group" aria-label="Thumbnail zoom">
+                <button type="button" class="seg-btn" data-zoom="auto" aria-pressed="true">Auto</button>
+                <button type="button" class="seg-btn" data-zoom="1" aria-pressed="false">1×</button>
+                <button type="button" class="seg-btn" data-zoom="2" aria-pressed="false">2×</button>
+                <button type="button" class="seg-btn" data-zoom="4" aria-pressed="false">4×</button>
+              </div>
+            </div>
+
+            <label class="switch-row compact-switch">
+              <span>Pixelated</span>
+              <input id="toggle-pixelated" type="checkbox" switch />
+            </label>
+          </div>
+
+          <div class="category-bar">
+            <div class="chip-wrap" role="group" aria-label="Asset category filter" id="category-chips">
+              <button type="button" class="btn-chip" data-category="all" aria-pressed="true">All</button>
+              <button type="button" class="btn-chip" data-category="images" aria-pressed="false">Images</button>
+              <button type="button" class="btn-chip" data-category="icons" aria-pressed="false">Icons</button>
+              <button type="button" class="btn-chip" data-category="colors" aria-pressed="false">Colors</button>
+              <button type="button" class="btn-chip" data-category="fonts" aria-pressed="false">Fonts</button>
+              <button type="button" class="btn-chip" data-category="layouts" aria-pressed="false">Screens &amp; Parts</button>
+              <button type="button" class="btn-chip" data-category="files" aria-pressed="false">Files</button>
+              <button type="button" class="btn-chip" data-category="unused" aria-pressed="false" id="chip-unused" hidden>Unused</button>
+            </div>
+            <div id="scope-banner" class="scope-banner" hidden>
+              <span id="scope-label"></span>
+              <button type="button" class="btn-chip" id="btn-clear-scope">Clear</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Images & Sprites -->
+        <section class="panel-card asset-section" id="section-images" aria-labelledby="heading-images">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-images">Images &amp; Sprites</h2>
+              <p class="muted" id="images-sub">Click Inspect for zoom, 9-slice guides, and full usage details.</p>
+            </div>
+            <span class="pill" id="count-images">0</span>
+          </div>
+          <div id="images-grid" class="asset-image-grid"></div>
+          <p id="images-empty" class="empty-msg muted" hidden>No images match the current filter.</p>
+        </section>
+
+        <!-- Icon Overrides -->
+        <section class="panel-card asset-section" id="section-icons" aria-labelledby="heading-icons">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-icons">Icon Overrides</h2>
+              <p class="muted">Firmware icon slots replaced by custom images in this skin.</p>
+            </div>
+            <span class="pill" id="count-icons">0</span>
+          </div>
+          <div id="icons-grid" class="icons-grid"></div>
+          <p id="icons-empty" class="empty-msg muted" hidden>No icon overrides match the current filter.</p>
+        </section>
+
+        <!-- Palette & Custom Colors -->
+        <section class="panel-card asset-section" id="section-colors" aria-labelledby="heading-colors">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-colors">Palette &amp; Custom Colors</h2>
+              <p class="muted">Semantic tokens and custom named colors with contrast ratio on <code>bg</code>.</p>
+            </div>
+            <span class="pill" id="count-colors">0</span>
+          </div>
+
+          <div class="field-group" id="palette-group">
+            <span class="field-label">Semantic Palette (12 tokens)</span>
+            <div id="palette-grid" class="colors-grid"></div>
+          </div>
+
+          <div class="field-group" id="custom-colors-group">
+            <span class="field-label">Custom Colors</span>
+            <div id="custom-colors-grid" class="colors-grid"></div>
+          </div>
+
+          <p id="colors-empty" class="empty-msg muted" hidden>No colors match the current filter.</p>
+        </section>
+
+        <!-- Fonts & Live Specimens -->
+        <section class="panel-card asset-section" id="section-fonts" aria-labelledby="heading-fonts">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-fonts">Fonts &amp; Live Specimens</h2>
+              <p class="muted">Rendered directly with the skin's own font files on its <code>bg</code> and <code>text</code> colors.</p>
+            </div>
+            <div class="chip-wrap specimen-controls">
+              <label for="specimen-input" class="field-label-sm inline-label">Sample text</label>
+              <input id="specimen-input" type="text" value="Now Playing — 12:34 · 96 kHz FLAC" class="specimen-input" />
+              <span class="pill" id="count-fonts">0</span>
+            </div>
+          </div>
+          <div id="fonts-grid" class="fonts-grid"></div>
+          <p id="fonts-empty" class="empty-msg muted" hidden>No fonts match the current filter.</p>
+        </section>
+
+        <!-- Screens & Reusable Parts -->
+        <section class="panel-card asset-section" id="section-layouts" aria-labelledby="heading-layouts">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-layouts">Screens &amp; Reusable Parts</h2>
+              <p class="muted">Click any screen or part to filter the page to assets used in it.</p>
+            </div>
+            <span class="pill" id="count-layouts">0</span>
+          </div>
+
+          <div class="field-group" id="screens-group">
+            <span class="field-label">Screens</span>
+            <div id="screens-grid" class="layouts-grid"></div>
+          </div>
+
+          <div class="field-group" id="parts-group">
+            <span class="field-label">Reusable Parts</span>
+            <div id="parts-grid" class="layouts-grid"></div>
+          </div>
+
+          <p id="layouts-empty" class="empty-msg muted" hidden>No screens or parts match the current filter.</p>
+        </section>
+
+        <!-- Other Files & Compiled Atlas -->
+        <section class="panel-card asset-section" id="section-files" aria-labelledby="heading-files">
+          <div class="row-between wrap-row">
+            <div>
+              <h2 id="heading-files">Other Files &amp; Atlas</h2>
+              <p class="muted">Remaining files in the skin folder (manifest, licenses, scripts).</p>
+            </div>
+            <span class="pill" id="count-files">0</span>
+          </div>
+          <div class="table-wrapper files-table-wrap" id="files-table-wrap">
+            <table class="materials-table">
+              <thead>
+                <tr>
+                  <th>Path</th>
+                  <th>Size</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="files-tbody"></tbody>
+            </table>
+          </div>
+          <p id="files-empty" class="empty-msg muted" hidden>No other files match the current filter.</p>
+
+          <details class="atlas-details" id="atlas-details" hidden>
+            <summary class="btn-secondary">Compiled Runtime Atlas (<span id="atlas-dims"></span>)</summary>
+            <div class="atlas-preview-stage backdrop-checker" id="atlas-stage">
+              <canvas id="atlas-canvas" aria-label="Compiled skin texture atlas"></canvas>
+            </div>
+          </details>
+        </section>
+      </main>
+    </div>
+
+    <!-- Sticky Change Notes Bar -->
+    <div id="notes-bar" class="notes-bar" hidden>
+      <div class="notes-bar-inner">
+        <span id="notes-bar-count" class="pill pill-accent">0 notes</span>
+        <span id="notes-bar-skin" class="muted"></span>
+        <div class="chip-wrap notes-bar-actions">
+          <button type="button" class="btn-secondary" id="btn-review-notes">Review Notes</button>
+          <button type="button" class="btn-primary" id="btn-copy-notes-md">Copy Markdown</button>
+          <button type="button" class="btn-chip" id="btn-clear-notes-bar">Clear All</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Copy/action toast -->
+    <div id="toast-pill" class="assets-toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Asset Inspector Lightbox Dialog -->
+    <dialog id="asset-dialog" closedby="any" aria-labelledby="dlg-title">
+      <div class="dlg-shell">
+        <header class="dlg-header">
+          <div>
+            <h1 id="dlg-title" class="dlg-title">Asset Details</h1>
+            <p id="dlg-subtitle" class="mono muted-sm"></p>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn-secondary" autofocus>Close</button>
+          </form>
+        </header>
+
+        <div class="dlg-body">
+          <div class="dlg-preview-pane">
+            <div class="dlg-toolbar">
+              <div class="segmented" role="group" aria-label="Modal zoom">
+                <button type="button" class="seg-btn" data-dlg-zoom="fit" aria-pressed="true">Fit</button>
+                <button type="button" class="seg-btn" data-dlg-zoom="1" aria-pressed="false">1×</button>
+                <button type="button" class="seg-btn" data-dlg-zoom="2" aria-pressed="false">2×</button>
+                <button type="button" class="seg-btn" data-dlg-zoom="4" aria-pressed="false">4×</button>
+                <button type="button" class="seg-btn" data-dlg-zoom="8" aria-pressed="false">8×</button>
+              </div>
+              <div class="segmented" role="group" aria-label="Modal backdrop">
+                <button type="button" class="seg-btn" data-dlg-backdrop="checker" aria-pressed="true">Checker</button>
+                <button type="button" class="seg-btn" data-dlg-backdrop="skin" aria-pressed="false">Skin BG</button>
+                <button type="button" class="seg-btn" data-dlg-backdrop="dark" aria-pressed="false">Dark</button>
+                <button type="button" class="seg-btn" data-dlg-backdrop="light" aria-pressed="false">Light</button>
+              </div>
+              <label class="switch-row compact-switch">
+                <span>Pixelated</span>
+                <input id="dlg-pixelated" type="checkbox" switch />
+              </label>
+              <label class="switch-row compact-switch" id="dlg-slice-toggle-wrap" hidden>
+                <span>9-slice guides</span>
+                <input id="dlg-slice-guides" type="checkbox" switch checked />
+              </label>
+            </div>
+
+            <div class="dlg-stage backdrop-checker" id="dlg-stage">
+              <div class="dlg-img-frame" id="dlg-img-frame">
+                <img id="dlg-img" alt="" />
+                <div class="slice-overlay" id="dlg-slice-overlay" hidden>
+                  <div class="slice-line slice-left" id="sl-left"></div>
+                  <div class="slice-line slice-right" id="sl-right"></div>
+                  <div class="slice-line slice-top" id="sl-top"></div>
+                  <div class="slice-line slice-bottom" id="sl-bottom"></div>
+                </div>
+              </div>
+              <div id="dlg-color-swatch" class="dlg-color-swatch" hidden></div>
+            </div>
+          </div>
+
+          <div class="dlg-meta-pane">
+            <div class="chip-wrap">
+              <button type="button" class="btn-secondary" id="dlg-copy-ref">Copy Ref</button>
+              <a id="dlg-open-raw" class="btn-secondary nav-action-link" href="#" target="_blank" rel="noopener" hidden>Open Raw</a>
+            </div>
+
+            <div id="dlg-meta-table" class="dlg-meta-list"></div>
+
+            <div class="field-group" id="dlg-usages-wrap" hidden>
+              <span class="field-label-sm">Usages in Manifest</span>
+              <div id="dlg-usages-list" class="dlg-usages-list"></div>
+            </div>
+
+            <div class="field-group">
+              <label for="dlg-note-input" class="field-label-sm">Change Note (saved per skin in browser)</label>
+              <textarea id="dlg-note-input" rows="3" placeholder="Describe what you want changed about this asset…"></textarea>
+              <div class="row-between">
+                <button type="button" class="btn-chip" id="dlg-note-delete" hidden>Delete Note</button>
+                <button type="button" class="btn-primary" id="dlg-note-save">Save Note</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Notes Review Dialog -->
+    <dialog id="notes-dialog" closedby="any" aria-labelledby="notes-dlg-title">
+      <div class="dlg-shell notes-dlg-shell">
+        <header class="dlg-header">
+          <div>
+            <h1 id="notes-dlg-title" class="dlg-title">Change Notes</h1>
+            <p id="notes-dlg-sub" class="muted-sm"></p>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="btn-secondary" autofocus>Close</button>
+          </form>
+        </header>
+
+        <div class="notes-dlg-body">
+          <div id="notes-list" class="notes-list"></div>
+          <div class="field-group">
+            <div class="row-between">
+              <span class="field-label-sm">Markdown Export Preview</span>
+              <div class="chip-wrap">
+                <button type="button" class="btn-chip" id="notes-dlg-clear">Clear All</button>
+                <button type="button" class="btn-primary" id="notes-dlg-copy">Copy Markdown</button>
+              </div>
+            </div>
+            <pre id="notes-md-preview" class="code-box mono notes-md-preview"></pre>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <script src="/assets.js"></script>
+  </body>
+</html>

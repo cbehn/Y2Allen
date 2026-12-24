@@ -4,6 +4,7 @@ mod gifts_sim;
 mod png;
 mod server;
 mod sim;
+mod skin_assets;
 
 use crate::covers::CoverCache;
 use crate::server::{ServerContext, SimOp, WsHub};
@@ -159,12 +160,22 @@ mod tests {
             .collect();
         assert!(!ids.is_empty(), "expected shipped skins");
         for (id, problem) in ids {
+            if id == "vice-city-day" || id == "vice-city-night" {
+                assert!(problem.is_none(), "skin {id} has problem: {problem:?}");
+            }
             if problem.is_none() {
                 s.handle_command(SimCommand::SetTheme { id: id.clone() });
                 let meta = s.skin_meta();
                 assert_eq!(meta.id, id, "skin {id} failed to activate");
                 assert!(meta.active);
                 assert!(meta.atlas_width > 0 && meta.atlas_height > 0);
+                if id == "vice-city-day" || id == "vice-city-night" {
+                    assert!(
+                        meta.warnings.is_empty(),
+                        "skin {id} emitted warnings: {:?}",
+                        meta.warnings
+                    );
+                }
                 s.handle_command(SimCommand::InputTap {
                     control: PhysicalControl::PlayPause,
                 });
@@ -321,7 +332,7 @@ mod tests {
         s.handle_command(SimCommand::InputTap {
             control: PhysicalControl::Select,
         });
-        assert_eq!(s.state_dto().active_theme, "gilded-grove");
+        assert_eq!(s.state_dto().active_theme, "vice-city-day");
 
         // Open Playlist populates simulated gift tracks and navigates to Screen::Playlist.
         s.handle_command(SimCommand::GiftsOpenPlaylist {

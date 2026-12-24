@@ -87,6 +87,14 @@ pub struct DropSkinRaw {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtraPlaylistRaw {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub track_indices: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DropManifestRaw {
     #[serde(default = "default_schema_version")]
@@ -115,6 +123,8 @@ pub struct DropManifestRaw {
     pub playlist_name: String,
     #[serde(default)]
     pub tracks: Vec<DropTrackRaw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_playlists: Vec<ExtraPlaylistRaw>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<DropSkinRaw>,
 }
@@ -861,6 +871,7 @@ impl GiftsSim {
                 title_clean.to_owned()
             },
             tracks: Vec::new(),
+            extra_playlists: Vec::new(),
             skin: if kind_norm == "skin" || kind_norm == "chapter" {
                 Some(DropSkinRaw {
                     id: String::new(),
@@ -1988,9 +1999,10 @@ fn demo_drops() -> Vec<LoadedDrop> {
                     mbid: "01a7e9b2-0000-4000-8000-000000000002".into(),
                 },
             ],
+            extra_playlists: Vec::new(),
             skin: Some(DropSkinRaw {
-                id: "neon".into(),
-                name: "Neon".into(),
+                id: "vice-city-night".into(),
+                name: "Vice City Night".into(),
             }),
         },
         DropManifestRaw {
@@ -2040,6 +2052,7 @@ fn demo_drops() -> Vec<LoadedDrop> {
                     mbid: String::new(),
                 },
             ],
+            extra_playlists: Vec::new(),
             skin: None,
         },
         DropManifestRaw {
@@ -2058,9 +2071,10 @@ fn demo_drops() -> Vec<LoadedDrop> {
             notify_on_revision: false,
             playlist_name: String::new(),
             tracks: Vec::new(),
+            extra_playlists: Vec::new(),
             skin: Some(DropSkinRaw {
-                id: "gilded-grove".into(),
-                name: "Gilded Grove".into(),
+                id: "vice-city-day".into(),
+                name: "Vice City Day".into(),
             }),
         },
         DropManifestRaw {
@@ -2079,6 +2093,7 @@ fn demo_drops() -> Vec<LoadedDrop> {
             notify_on_revision: false,
             playlist_name: "One Year Later".into(),
             tracks: Vec::new(),
+            extra_playlists: Vec::new(),
             skin: None,
         },
     ];

@@ -442,6 +442,10 @@ impl SimState {
         if example_skins.exists() {
             skin_roots.push(example_skins);
         }
+        let private_skins = container_root.join("private/skins");
+        if private_skins.exists() {
+            skin_roots.push(private_skins);
+        }
 
         let mut router = ActionRouter::new();
         router.set_context(ui.button_context(&model));
@@ -553,7 +557,10 @@ impl SimState {
     }
 
     fn rescan_skins(&mut self) {
-        let mut list = skins::scan(&self.skin_roots);
+        let mut list: Vec<SkinInfo> = skins::scan(&self.skin_roots)
+            .into_iter()
+            .filter(|s| s.id != "gilded-grove" && s.id != "neon")
+            .collect();
         if let Some((custom_id, custom_dir)) = &self.custom_skin_dir {
             if !list.iter().any(|s| s.dir == *custom_dir) {
                 let info = Self::inspect_skin_dir(custom_dir, custom_id);

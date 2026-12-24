@@ -169,6 +169,13 @@ fn cmd_test(paths: &StoragePaths, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Additional playlist emitted from the same single-card drop (referencing indices into `tracks`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraPlaylist {
+    pub name: String,
+    pub track_indices: Vec<usize>,
+}
+
 /// Drop manifest schema stored at `/data/gifts/drops/<drop_id>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropManifest {
@@ -186,6 +193,7 @@ pub struct DropManifest {
     pub notify_on_revision: bool,
     pub playlist_name: String,
     pub tracks: Vec<DropTrack>,
+    pub extra_playlists: Vec<ExtraPlaylist>,
     pub skin_id: String,
     pub skin_name: String,
 }
@@ -381,18 +389,21 @@ pub fn check_and_unlock(
     let gate = time_gate::evaluate(paths, false);
     let manifests = load_manifests(paths);
     let mut state = load_state(paths);
-    if !gate.valid {
-        let drops = build_unlocked_views(paths, &manifests, &state, &gate.posix_tz);
-        return Ok(GiftsListReport {
-            time_valid: false,
-            newly_unlocked: 0,
-            drops,
-        });
-    }
+    let (total_plays, unique_songs) = load_play_milestone_counts(paths);
 
     let eligible: Vec<&DropManifest> = manifests
         .iter()
-        .filter(|m| is_due(m, gate.epoch, &gate.posix_tz, None))
+        .filter(|m| {
+            is_due(
+                m,
+                gate.valid,
+                gate.epoch,
+                &gate.posix_tz,
+                total_plays,
+                unique_songs,
+                None,
+            )
+        })
         .filter(|m| {
             let st = state.drops.get(&m.drop_id);
             match st {
@@ -405,7 +416,7 @@ pub fn check_and_unlock(
     if eligible.is_empty() {
         let drops = build_unlocked_views(paths, &manifests, &state, &gate.posix_tz);
         return Ok(GiftsListReport {
-            time_valid: true,
+            time_valid: gate.valid,
             newly_unlocked: 0,
             drops,
         });
@@ -416,7 +427,7 @@ pub fn check_and_unlock(
     let Ok(_lock) = SyncLock::try_acquire(paths) else {
         let drops = build_unlocked_views(paths, &manifests, &state, &gate.posix_tz);
         return Ok(GiftsListReport {
-            time_valid: true,
+            time_valid: gate.valid,
             newly_unlocked: 0,
             drops,
         });
@@ -521,6 +532,33 @@ pub fn check_and_unlock(
                 }
                 write_atomic(&pl_path, content.as_bytes(), 0o644)?;
                 next.playlist_path = pl_path.display().to_string();
+                for extra in &m.extra_playlists {
+                    let trimmed = extra.name.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let extra_entries: Vec<&(String, String)> = extra
+                        .track_indices
+                        .iter()
+                        .filter_map(|&idx| playlist_entries.get(idx))
+                        .collect();
+                    if extra_entries.is_empty() {
+                        continue;
+                    }
+                    let extra_safe = sanitize_filename(trimmed);
+                    let extra_path = paths
+                        .sd_gift_dir()
+                        .join("Playlists")
+                        .join(format!("{extra_safe}.m3u8"));
+                    let mut extra_content = String::from("#EXTM3U\n");
+                    for (extinf, loc) in extra_entries {
+                        extra_content.push_str(extinf);
+                        extra_content.push('\n');
+                        extra_content.push_str(loc);
+                        extra_content.push('\n');
+                    }
+                    write_atomic(&extra_path, extra_content.as_bytes(), 0o644)?;
+                }
                 media_changed = true;
             }
         }
@@ -562,7 +600,11 @@ pub fn check_and_unlock(
         if ok_all {
             if !was_unlocked {
                 next.unlocked = true;
-                next.unlocked_at_epoch = gate.epoch;
+                next.unlocked_at_epoch = if gate.valid {
+                    gate.epoch
+                } else {
+                    unix_now_secs()
+                };
                 next.seen = false;
                 next.seen_at_epoch = 0;
                 newly_unlocked += 1;
@@ -596,7 +638,7 @@ pub fn check_and_unlock(
 
     let drops = build_unlocked_views(paths, &manifests, &state, &gate.posix_tz);
     Ok(GiftsListReport {
-        time_valid: true,
+        time_valid: gate.valid,
         newly_unlocked,
         drops,
     })
@@ -653,6 +695,7 @@ fn dry_run_evaluate(
     milestone: Option<&str>,
 ) -> DryRunReport {
     let manifests = load_manifests(paths);
+    let (total_plays, unique_songs) = load_play_milestone_counts(paths);
     let mut would_unlock = Vec::new();
     let mut still_locked = Vec::new();
     let mut validation_errors = Vec::new();
@@ -735,6 +778,23 @@ fn dry_run_evaluate(
             }
         }
 
+        for extra in &m.extra_playlists {
+            if extra.name.trim().is_empty() {
+                validation_errors
+                    .push(format!("{}: extra_playlists entry missing name", m.drop_id));
+            }
+            for &idx in &extra.track_indices {
+                if idx >= m.tracks.len() {
+                    validation_errors.push(format!(
+                        "{}: extra_playlists '{}' index {} out of range (len={})",
+                        m.drop_id,
+                        extra.name,
+                        idx,
+                        m.tracks.len()
+                    ));
+                }
+            }
+        }
         let entry = DryRunEntry {
             drop_id: m.drop_id.clone(),
             revision: m.revision,
@@ -747,7 +807,15 @@ fn dry_run_evaluate(
             skin_id: m.skin_id.clone(),
             playlist_relpath: pl_rel,
         };
-        if is_due(m, eval_epoch, posix_tz, milestone) {
+        if is_due(
+            m,
+            true,
+            eval_epoch,
+            posix_tz,
+            total_plays,
+            unique_songs,
+            milestone,
+        ) {
             would_unlock.push(entry);
         } else {
             still_locked.push(entry);
@@ -763,18 +831,88 @@ fn dry_run_evaluate(
     }
 }
 
-fn is_due(m: &DropManifest, now_epoch: u64, posix_tz: &str, milestone: Option<&str>) -> bool {
-    if !m.unlock_at.is_empty() {
+/// Return `(total_plays, unique_songs)` from Y2Reborn's `play-stats.json`.
+fn load_play_milestone_counts(paths: &StoragePaths) -> (u64, u64) {
+    let Ok(raw) = fs::read_to_string(paths.reborn_play_stats_file()) else {
+        return (0, 0);
+    };
+    let Ok(JsonValue::Object(root)) = JsonValue::parse(&raw) else {
+        return (0, 0);
+    };
+    if let Some(songs_obj) = root.get("songs").and_then(JsonValue::as_object) {
+        let mut total = 0u64;
+        let mut unique = 0u64;
+        for stat in songs_obj.values() {
+            let plays = stat.get_u64("plays").unwrap_or(0);
+            if plays > 0 {
+                total = total.saturating_add(plays);
+                unique = unique.saturating_add(1);
+            }
+        }
+        return (total, unique);
+    }
+    if let Some(JsonValue::Array(entries)) = root.get("tracks") {
+        let mut total = 0u64;
+        let mut unique = 0u64;
+        for item in entries {
+            let plays = item.get_u64("plays").unwrap_or(0);
+            if plays > 0 {
+                total = total.saturating_add(plays);
+                unique = unique.saturating_add(1);
+            }
+        }
+        return (total, unique);
+    }
+    let seq = root.get("seq").and_then(JsonValue::as_u64).unwrap_or(0);
+    (seq, 0)
+}
+
+fn milestone_satisfied(
+    milestone_expr: &str,
+    total_plays: u64,
+    unique_songs: u64,
+    forced_milestone: Option<&str>,
+) -> bool {
+    let expr = milestone_expr.trim();
+    if expr.is_empty() {
+        return false;
+    }
+    if forced_milestone == Some(expr) {
+        return true;
+    }
+    if let Some(rest) = expr.strip_prefix("plays:") {
+        return rest
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|need| need > 0 && total_plays >= need);
+    }
+    if let Some(rest) = expr.strip_prefix("unique_songs:") {
+        return rest
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|need| need > 0 && unique_songs >= need);
+    }
+    false
+}
+
+fn is_due(
+    m: &DropManifest,
+    time_valid: bool,
+    now_epoch: u64,
+    posix_tz: &str,
+    total_plays: u64,
+    unique_songs: u64,
+    forced_milestone: Option<&str>,
+) -> bool {
+    if time_valid && !m.unlock_at.is_empty() {
         if let Ok(target) = parse_iso8601_epoch(&m.unlock_at, posix_tz) {
             if now_epoch >= target {
                 return true;
             }
         }
     }
-    if let Some(ms) = milestone {
-        if !m.milestone.is_empty() && m.milestone == ms {
-            return true;
-        }
+    if milestone_satisfied(&m.milestone, total_plays, unique_songs, forced_milestone) {
+        return true;
     }
     false
 }
@@ -907,6 +1045,27 @@ pub fn parse_manifest(raw: &str) -> Result<DropManifest, String> {
         }
     }
 
+    let mut extra_playlists = Vec::new();
+    if let Some(arr) = val.get_array("extra_playlists") {
+        for item in arr {
+            let name = item.get_str("name").unwrap_or("").trim().to_string();
+            let track_indices = item
+                .get_array("track_indices")
+                .map(|idxs| {
+                    idxs.iter()
+                        .filter_map(|v| v.as_u64().map(|n| n as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !name.is_empty() {
+                extra_playlists.push(ExtraPlaylist {
+                    name,
+                    track_indices,
+                });
+            }
+        }
+    }
+
     let (skin_id, skin_name) = if let Some(skin) = val.get("skin") {
         let id = skin.get_str("id").unwrap_or("").trim().to_string();
         let name = skin.get_str("name").unwrap_or("").trim().to_string();
@@ -930,6 +1089,7 @@ pub fn parse_manifest(raw: &str) -> Result<DropManifest, String> {
         notify_on_revision,
         playlist_name,
         tracks,
+        extra_playlists,
         skin_id,
         skin_name,
     })
@@ -1857,5 +2017,86 @@ mod tests {
         assert!(validate_relative_subpath("/etc/passwd", "public_relpath").is_err());
         assert!(!is_valid_drop_id("../bad"));
         assert!(!is_valid_skin_id(".hidden"));
+    }
+
+    #[test]
+    fn plays_milestone_unlocks_even_with_invalid_clock() {
+        let paths = temp_paths("milestone_plays");
+        let uuid = "m1-track.flac";
+        fs::write(paths.sd_gift_vault_dir().join(uuid), b"FAKE").unwrap();
+        let manifest = r#"{"drop_id":"ms-5","title":"Five Plays","kind":"playlist","milestone":"plays:5","tracks":[{"hide_until_unlock":true,"vault_file":"m1-track.flac","public_relpath":"Gift/Five/01.flac","title":"One"}]}"#;
+        fs::write(paths.gifts_drops_dir().join("ms-5.json"), manifest).unwrap();
+
+        // Clock is invalid (e.g. offline before NTP sync)
+        set_clock(
+            &paths,
+            parse_iso8601_epoch("2026-12-23", "UTC0").unwrap(),
+            false,
+        );
+        fs::create_dir_all(paths.reborn_play_stats_file().parent().unwrap()).unwrap();
+
+        // 0 plays -> still locked
+        let r0 = check_and_unlock(&paths, false).unwrap();
+        assert!(!r0.time_valid);
+        assert_eq!(r0.drops.len(), 0);
+
+        // 4 plays -> still locked
+        fs::write(
+            paths.reborn_play_stats_file(),
+            r#"{"seq":4,"songs":{"/a.flac":{"plays":2,"last":2},"/b.flac":{"plays":2,"last":4}}}"#,
+        )
+        .unwrap();
+        let r4 = check_and_unlock(&paths, false).unwrap();
+        assert_eq!(r4.drops.len(), 0);
+
+        // 5 plays -> unlocks offline!
+        fs::write(
+            paths.reborn_play_stats_file(),
+            r#"{"seq":5,"songs":{"/a.flac":{"plays":3,"last":5},"/b.flac":{"plays":2,"last":4}}}"#,
+        )
+        .unwrap();
+        let r5 = check_and_unlock(&paths, false).unwrap();
+        assert_eq!(r5.newly_unlocked, 1);
+        assert_eq!(r5.drops.len(), 1);
+        assert!(paths.sd_root.join("Gift/Five/01.flac").is_file());
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
+    }
+
+    #[test]
+    fn extra_playlists_emits_multiple_m3u8_from_single_drop() {
+        let paths = temp_paths("extra_pl");
+        fs::write(paths.sd_gift_vault_dir().join("t0.flac"), b"A").unwrap();
+        fs::write(paths.sd_gift_vault_dir().join("t1.flac"), b"B").unwrap();
+        let manifest = r#"{
+            "drop_id": "combo",
+            "title": "Combo Drop",
+            "kind": "playlist",
+            "unlock_at": "2026-12-25T07:00:00",
+            "playlist_name": "Combo Drop",
+            "tracks": [
+                {"hide_until_unlock": true, "vault_file": "t0.flac", "public_relpath": "Gift/P1/01.flac", "artist": "A", "title": "One", "duration": 100},
+                {"hide_until_unlock": true, "vault_file": "t1.flac", "public_relpath": "Gift/P2/02.flac", "artist": "B", "title": "Two", "duration": 120}
+            ],
+            "extra_playlists": [
+                {"name": "Part One", "track_indices": [0]},
+                {"name": "Part Two", "track_indices": [1]}
+            ]
+        }"#;
+        fs::write(paths.gifts_drops_dir().join("combo.json"), manifest).unwrap();
+        set_clock(
+            &paths,
+            parse_iso8601_epoch("2026-12-25T16:00:00", "UTC0").unwrap(),
+            true,
+        );
+        let res = check_and_unlock(&paths, false).unwrap();
+        assert_eq!(res.drops.len(), 1);
+        let main_pl =
+            fs::read_to_string(paths.sd_root.join("Gift/Playlists/Combo Drop.m3u8")).unwrap();
+        let p1 = fs::read_to_string(paths.sd_root.join("Gift/Playlists/Part One.m3u8")).unwrap();
+        let p2 = fs::read_to_string(paths.sd_root.join("Gift/Playlists/Part Two.m3u8")).unwrap();
+        assert!(main_pl.contains("../P1/01.flac") && main_pl.contains("../P2/02.flac"));
+        assert!(p1.contains("../P1/01.flac") && !p1.contains("../P2/02.flac"));
+        assert!(p2.contains("../P2/02.flac") && !p2.contains("../P1/01.flac"));
+        let _ = fs::remove_dir_all(paths.data_root.parent().unwrap());
     }
 }

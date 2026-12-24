@@ -50,12 +50,16 @@ impl JsonValue {
         }
     }
 
-    pub fn get_u64(&self, key: &str) -> Option<u64> {
-        match self.get(key) {
-            Some(JsonValue::Number(n)) if *n >= 0.0 => Some(*n as u64),
-            Some(JsonValue::String(s)) => s.parse::<u64>().ok(),
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            JsonValue::Number(n) if *n >= 0.0 => Some(*n as u64),
+            JsonValue::String(s) => s.parse::<u64>().ok(),
             _ => None,
         }
+    }
+
+    pub fn get_u64(&self, key: &str) -> Option<u64> {
+        self.get(key).and_then(JsonValue::as_u64)
     }
 
     pub fn as_array(&self) -> Option<&[JsonValue]> {

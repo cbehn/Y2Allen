@@ -1,5 +1,6 @@
 use crate::covers::CoverCache;
 use crate::sim::{PublishedSnapshot, SimCommand, SimState, StateDto};
+use crate::skin_assets;
 use reborn_graphics::{glyph_page, FONT_PAGE_WIDTH, GLYPH_PAGE};
 use std::collections::HashMap;
 use std::fs;
@@ -168,6 +169,21 @@ fn handle_connection(
         ("GET", "/app.js") => serve_web_file(
             &mut stream,
             &web_dir.join("app.js"),
+            "application/javascript; charset=utf-8",
+        ),
+        ("GET", "/assets" | "/assets.html") => serve_web_file(
+            &mut stream,
+            &web_dir.join("assets.html"),
+            "text/html; charset=utf-8",
+        ),
+        ("GET", "/assets.css") => serve_web_file(
+            &mut stream,
+            &web_dir.join("assets.css"),
+            "text/css; charset=utf-8",
+        ),
+        ("GET", "/assets.js") => serve_web_file(
+            &mut stream,
+            &web_dir.join("assets.js"),
             "application/javascript; charset=utf-8",
         ),
         ("GET", "/api/health") => {
@@ -353,6 +369,121 @@ fn handle_connection(
                 ),
             }
         }
+        ("GET", "/api/skins/assets") => {
+            let params = parse_query(query);
+            let requested_param = params.get("id").map(|s| s.as_str());
+            let (skins, active_theme, light_mode, skin_meta) = {
+                let snap = ctx.snapshot.lock().unwrap();
+                (
+                    snap.state_dto.skins.clone(),
+                    snap.state_dto.active_theme.clone(),
+                    snap.state_dto.light_mode,
+                    snap.skin_meta.clone(),
+                )
+            };
+            let req_id = match requested_param {
+                Some(id) => id,
+                None if light_mode => "reborn-light",
+                None if !active_theme.is_empty() => active_theme.as_str(),
+                None => "reborn-dark",
+            };
+            let dto = if req_id.is_empty() || req_id == "reborn-dark" {
+                let is_active = !light_mode && active_theme.is_empty();
+                skin_assets::inspect_builtin_skin("reborn-dark", is_active)
+            } else if req_id == "reborn-light" {
+                skin_assets::inspect_builtin_skin("reborn-light", light_mode)
+            } else {
+                let Some(entry) = skins.iter().find(|s| s.id == req_id) else {
+                    let json = serde_json::json!({ "error": format!("Skin '{req_id}' not found") })
+                        .to_string();
+                    return send_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        "no-store",
+                        &[],
+                        json.as_bytes(),
+                    );
+                };
+                let is_active = !light_mode && active_theme == entry.id;
+                let (warnings, atlas) = if skin_meta.active && skin_meta.id == entry.id {
+                    (
+                        skin_meta.warnings,
+                        Some((skin_meta.atlas_width, skin_meta.atlas_height)),
+                    )
+                } else {
+                    (Vec::new(), None)
+                };
+                skin_assets::inspect_skin(entry, is_active, warnings, atlas)
+            };
+            let json = serde_json::to_vec(&dto).unwrap_or_else(|_| b"{}".to_vec());
+            send_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                "no-store",
+                &[],
+                &json,
+            )
+        }
+        ("GET", "/api/skins/file") => {
+            let params = parse_query(query);
+            let skin_id = params.get("id").map(String::as_str).unwrap_or("");
+            let rel_path = params.get("path").map(String::as_str).unwrap_or("");
+            let dir_opt = {
+                let snap = ctx.snapshot.lock().unwrap();
+                snap.state_dto
+                    .skins
+                    .iter()
+                    .find(|s| s.id == skin_id)
+                    .map(|s| s.dir.clone())
+            };
+            let Some(dir) = dir_opt else {
+                return send_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    "no-store",
+                    &[],
+                    b"Skin not found",
+                );
+            };
+            match skin_assets::resolve_skin_file(Path::new(&dir), rel_path) {
+                Ok((file_path, content_type)) => match fs::read(&file_path) {
+                    Ok(bytes) => send_response(
+                        &mut stream,
+                        "200 OK",
+                        content_type,
+                        "no-store",
+                        &[],
+                        &bytes,
+                    ),
+                    Err(_) => send_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "text/plain; charset=utf-8",
+                        "no-store",
+                        &[],
+                        b"File not found",
+                    ),
+                },
+                Err(msg) => {
+                    let status = if msg.contains("not found") {
+                        "404 Not Found"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    send_response(
+                        &mut stream,
+                        status,
+                        "text/plain; charset=utf-8",
+                        "no-store",
+                        &[],
+                        msg.as_bytes(),
+                    )
+                }
+            }
+        }
         ("GET", "/api/video.rgba") => {
             let (rev, video) = {
                 let snap = ctx.snapshot.lock().unwrap();
@@ -522,12 +653,49 @@ fn parse_query(q: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for pair in q.split('&').filter(|s| !s.is_empty()) {
         if let Some((k, v)) = pair.split_once('=') {
-            out.insert(k.to_owned(), v.to_owned());
+            out.insert(url_decode(k), url_decode(v));
         } else {
-            out.insert(pair.to_owned(), String::new());
+            out.insert(url_decode(pair), String::new());
         }
     }
     out
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn handle_websocket(
@@ -781,7 +949,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::websocket_accept;
+    use super::{parse_query, url_decode, websocket_accept};
 
     #[test]
     fn rfc6455_accept_vector() {
@@ -789,5 +957,14 @@ mod tests {
             websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn decodes_percent_encoded_query_params() {
+        assert_eq!(url_decode("images%2Fhighlight.png"), "images/highlight.png");
+        assert_eq!(url_decode("My+Skin%20v1"), "My Skin v1");
+        let q = parse_query("id=vice%2Dcity%2Dnight&path=images%2Fsky.png");
+        assert_eq!(q.get("id").map(String::as_str), Some("vice-city-night"));
+        assert_eq!(q.get("path").map(String::as_str), Some("images/sky.png"));
     }
 }

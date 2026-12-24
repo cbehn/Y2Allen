@@ -17,6 +17,10 @@
             <p class="subtitle">Live 480×360 Y2Reborn UI Simulator</p>
           </div>
         </div>
+        <nav class="topbar-nav" aria-label="Primary">
+          <a class="nav-link" href="/" aria-current="page">Simulator</a>
+          <a class="nav-link" href="/assets">Skin Assets</a>
+        </nav>
         <div class="topbar-meta">
           <span id="conn-badge" class="pill pill-warn">Connecting…</span>
           <span id="fps-badge" class="pill">WebGL —</span>
@@ -124,12 +128,15 @@
             <!-- Panel 1: Skins & Hot-Reload -->
             <div class="tab-panel" role="tabpanel" aria-labelledby="tab-skins" data-panel="skins">
               <div class="panel-card">
-            <div class="row-between">
+            <div class="row-between wrap-row">
               <div>
                 <h2 id="active-skin-title">Reborn Dark</h2>
                 <p id="active-skin-sub" class="muted">Built-in firmware appearance</p>
               </div>
-              <button type="button" class="btn-secondary" id="btn-force-reload">Rescan / Reload</button>
+              <div class="chip-wrap">
+                <a id="link-inspect-assets" class="btn-secondary nav-action-link" href="/assets">Inspect Assets</a>
+                <button type="button" class="btn-secondary" id="btn-force-reload">Rescan / Reload</button>
+              </div>
             </div>
 
             <div class="toggle-grid">

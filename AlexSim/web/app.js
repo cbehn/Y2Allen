@@ -897,6 +897,7 @@
   const elToggleMotion = document.getElementById("toggle-motion");
   const elSkinTitle = document.getElementById("active-skin-title");
   const elSkinSub = document.getElementById("active-skin-sub");
+  const elInspectAssetsLink = document.getElementById("link-inspect-assets");
   const elSkinCount = document.getElementById("skin-count");
   const elSkinList = document.getElementById("skin-list");
   const elCustomSkin = document.getElementById("custom-skin-path");
@@ -987,6 +988,12 @@
 
     if (state.gifts_rev !== lastGiftsRev && !fetchingGifts) {
       fetchGifts();
+    }
+    if (elInspectAssetsLink) {
+      elInspectAssetsLink.href =
+        !state.light_mode && state.active_theme
+          ? `/assets?skin=${encodeURIComponent(state.active_theme)}`
+          : "/assets";
     }
     renderSkinList(state);
 
@@ -1149,17 +1156,31 @@
     panel.addEventListener("beforematch", () => activateTab(panel.dataset.panel, false));
   });
 
+  function applyStudioTheme(mode) {
+    if (mode === "auto" || !mode) {
+      document.documentElement.removeAttribute("data-studio-theme");
+      mode = "auto";
+    } else {
+      document.documentElement.setAttribute("data-studio-theme", mode);
+    }
+    document.querySelectorAll("[data-studio-theme]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.studioTheme === mode));
+    });
+  }
+
+  try {
+    applyStudioTheme(localStorage.getItem("alexsim.studioTheme") || "auto");
+  } catch (_) {
+    applyStudioTheme("auto");
+  }
+
   document.querySelectorAll("[data-studio-theme]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.studioTheme;
-      if (mode === "auto") {
-        document.documentElement.removeAttribute("data-studio-theme");
-      } else {
-        document.documentElement.setAttribute("data-studio-theme", mode);
-      }
-      document.querySelectorAll("[data-studio-theme]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.studioTheme === mode));
-      });
+      applyStudioTheme(mode);
+      try {
+        localStorage.setItem("alexsim.studioTheme", mode);
+      } catch (_) {}
     });
   });
 
