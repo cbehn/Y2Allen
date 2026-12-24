@@ -489,6 +489,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn gifts_extra_playlists_and_milestone_unlock_offline() {
+        let mut g = crate::gifts_sim::GiftsSim::new();
+        let combo = r#"{
+            "drop_id": "combo-drop",
+            "title": "Combo Drop",
+            "kind": "playlist",
+            "milestone": "plays:5",
+            "playlist_name": "Combo Drop",
+            "tracks": [
+                {"hide_until_unlock": true, "vault_file": "a.flac", "public_relpath": "Gift/P1/01.flac", "artist": "A", "title": "One", "duration": 120},
+                {"hide_until_unlock": true, "vault_file": "b.flac", "public_relpath": "Gift/P2/02.flac", "artist": "B", "title": "Two", "duration": 150}
+            ],
+            "extra_playlists": [
+                {"name": "Part One", "track_indices": [0]},
+                {"name": "Part Two", "track_indices": [1]}
+            ]
+        }"#;
+        g.create_drop("combo-drop", "playlist", "Combo Drop", "").unwrap();
+        g.save_manifest("combo-drop", combo).unwrap();
+        g.set_clock(Some("2026-12-23T18:00:00".into()), None, Some(false)).unwrap();
+        g.set_milestone("plays:5".into());
+        let (newly, _, _) = g.evaluate_unlocks();
+        assert_eq!(newly, 1);
+        let (playlists, tracks) = g.simulated_playlists_and_tracks(100_000);
+        assert_eq!(tracks.len(), 2);
+        let names: Vec<&str> = playlists.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Combo Drop"));
+        assert!(names.contains(&"Part One"));
+        assert!(names.contains(&"Part Two"));
+    }
+
     fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
         std::fs::create_dir_all(dst).unwrap();
         for entry in std::fs::read_dir(src).unwrap() {

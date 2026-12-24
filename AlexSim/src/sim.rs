@@ -30,6 +30,60 @@ const REPEAT_RATE_MS: u64 = 90;
 const RESTART_SONG_AFTER_MS: u64 = 3_000;
 const WATCH_POLL_MS: u64 = 250;
 
+#[cfg(not(test))]
+#[derive(Deserialize)]
+struct BundleCatalogDto {
+    #[serde(default)]
+    tracks: Vec<BundleTrackDto>,
+    #[serde(default)]
+    playlists: Vec<BundlePlaylistDto>,
+}
+
+#[cfg(not(test))]
+#[derive(Deserialize)]
+struct BundleTrackDto {
+    id: i64,
+    path: String,
+    filename: String,
+    size: u64,
+    mtime: i64,
+    title: String,
+    artist: String,
+    album: String,
+    album_artist: String,
+    #[serde(default)]
+    genre: String,
+    #[serde(default)]
+    year: u16,
+    #[serde(default)]
+    track: u32,
+    #[serde(default = "default_disc_one")]
+    disc: u32,
+    duration_ms: u64,
+    codec: String,
+    sample_rate: u32,
+    channels: u16,
+    bitrate: u32,
+    #[serde(default)]
+    artwork: bool,
+    #[serde(default)]
+    cover_file: String,
+}
+
+#[cfg(not(test))]
+fn default_disc_one() -> u32 {
+    1
+}
+
+#[cfg(not(test))]
+#[derive(Deserialize)]
+struct BundlePlaylistDto {
+    path: String,
+    name: String,
+    #[serde(default)]
+    entries: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DirFingerprint {
     entries: BTreeMap<String, (bool, u64, u128)>,
@@ -447,6 +501,24 @@ impl SimState {
             skin_roots.push(private_skins);
         }
 
+        #[cfg(not(test))]
+        let bundle_root = std::env::var_os("ALEXSIM_BUNDLE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let p = container_root.join("private/xmas-2026");
+                p.is_dir().then_some(p)
+            });
+        #[cfg(test)]
+        let bundle_root: Option<PathBuf> = None;
+
+        if let Some(ref bundle) = bundle_root {
+            let bundle_skins = bundle.join("sd/Skins");
+            if bundle_skins.is_dir() {
+                skin_roots.push(bundle_skins);
+            }
+        }
+
         let mut router = ActionRouter::new();
         router.set_context(ui.button_context(&model));
         let gifts = GiftsSim::new();
@@ -495,6 +567,10 @@ impl SimState {
         };
 
         sim.rescan_skins();
+        #[cfg(not(test))]
+        if let Some(ref bundle) = bundle_root {
+            sim.load_bundle(bundle);
+        }
         sim.sync_gifts_to_model(0);
         sim.refresh_gifts_cache();
         sim.sync_resident_thumbs();
@@ -502,6 +578,104 @@ impl SimState {
         sim.ui.observe(&sim.model);
         sim.redraw();
         sim
+    }
+
+    #[cfg(not(test))]
+    fn load_bundle(&mut self, bundle: &Path) {
+        let lib_path = bundle.join("alexsim_library.json");
+        if lib_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&lib_path) {
+                if let Ok(cat) = serde_json::from_str::<BundleCatalogDto>(&raw) {
+                    if !cat.tracks.is_empty() {
+                        let mut real_tracks = Vec::with_capacity(cat.tracks.len());
+                        let mut cover_map = Vec::new();
+                        for t in cat.tracks {
+                            let tr = Track {
+                                id: t.id,
+                                source_id: "uuid:CARD".into(),
+                                path: PathBuf::from(&t.path),
+                                filename: t.filename,
+                                size: t.size,
+                                mtime: t.mtime,
+                                title: t.title,
+                                artist: t.artist,
+                                album: t.album,
+                                album_artist: t.album_artist,
+                                genre: t.genre,
+                                year: t.year,
+                                track: t.track,
+                                disc: t.disc,
+                                duration_ms: t.duration_ms,
+                                codec: t.codec,
+                                sample_rate: t.sample_rate,
+                                channels: t.channels,
+                                bitrate: t.bitrate,
+                                artwork: t.artwork,
+                                online: true,
+                                ..Default::default()
+                            };
+                            if !t.cover_file.is_empty() {
+                                cover_map.push((art_key(&tr), bundle.join(&t.cover_file)));
+                            }
+                            real_tracks.push(tr);
+                        }
+                        {
+                            let mut cc = self.covers.lock().unwrap();
+                            for (key, path) in cover_map {
+                                cc.register_real(key, path);
+                            }
+                        }
+                        let first_album = real_tracks[0].album.clone();
+                        let queue: Vec<Track> = real_tracks
+                            .iter()
+                            .filter(|t| t.album == first_album)
+                            .cloned()
+                            .collect();
+                        self.model.library.tracks = real_tracks;
+                        self.model.replace_queue(queue, 0).ok();
+                        self.model.queue_source = first_album;
+                        self.model.position_ms = 0;
+
+                        let playlists: Vec<Playlist> = cat
+                            .playlists
+                            .into_iter()
+                            .map(|p| Playlist {
+                                path: PathBuf::from(p.path),
+                                name: p.name,
+                                entries: p
+                                    .entries
+                                    .into_iter()
+                                    .map(|loc| PlaylistEntry {
+                                        location: loc,
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                stamp: (1, 1),
+                                ..Default::default()
+                            })
+                            .collect();
+                        self.ui.playlists.set_lists(playlists);
+                        self.ui.playlists.loaded = true;
+                    }
+                }
+            }
+        }
+
+        if self.gifts.load_workspace(bundle).is_ok() {
+            let _ = self.gifts.set_clock(
+                Some("2026-12-23T18:00:00".into()),
+                Some("America/Los_Angeles".into()),
+                Some(true),
+            );
+        }
+
+        let default_skin_path = bundle.join("data/reborn/default_skin");
+        if let Ok(raw) = fs::read_to_string(&default_skin_path) {
+            let skin_id = raw.trim();
+            if !skin_id.is_empty() {
+                self.apply_theme(skin_id, false);
+            }
+        }
     }
 
     pub fn format_key(key: u64) -> String {
@@ -557,12 +731,14 @@ impl SimState {
     }
 
     fn rescan_skins(&mut self) {
+        let mut seen = HashSet::new();
         let mut list: Vec<SkinInfo> = skins::scan(&self.skin_roots)
             .into_iter()
             .filter(|s| s.id != "gilded-grove" && s.id != "neon")
+            .filter(|s| seen.insert(s.id.clone()))
             .collect();
         if let Some((custom_id, custom_dir)) = &self.custom_skin_dir {
-            if !list.iter().any(|s| s.dir == *custom_dir) {
+            if !list.iter().any(|s| s.dir == *custom_dir) && seen.insert(custom_id.clone()) {
                 let info = Self::inspect_skin_dir(custom_dir, custom_id);
                 list.push(info);
             }

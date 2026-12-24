@@ -1,8 +1,9 @@
 //! Procedural album covers ported from `tools/preview/render_previews.py`
 //! with `reborn_ui::art::round_corners` and `reborn_ui::art::accent_from_rgba`.
 
+use crate::png;
 use reborn_ui::art;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 const PALETTE: [([u8; 3], [u8; 3], [u8; 3]); 8] = [
     ([20, 24, 60], [214, 96, 58], [255, 196, 96]),
@@ -38,19 +39,39 @@ impl Rng {
 pub struct CoverCache {
     images: HashMap<(u64, usize, bool), Arc<Vec<u8>>>,
     accents: HashMap<u64, u32>,
+    real_paths: HashMap<u64, PathBuf>,
 }
 
 impl CoverCache {
+    pub fn register_real(&mut self, key: u64, path: PathBuf) {
+        if path.is_file() {
+            self.real_paths.insert(key, path);
+        }
+    }
+
     pub fn get(&mut self, key: u64, size: usize, rounded: bool) -> Arc<Vec<u8>> {
         let size = size.clamp(16, 256);
         let entry_key = (key, size, rounded);
         if let Some(cached) = self.images.get(&entry_key) {
             return cached.clone();
         }
-        if self.images.len() > 256 {
+        if self.images.len() > 512 {
             self.images.clear();
         }
-        let rgba = Arc::new(generate_cover(key >> 8, size, rounded));
+        let rgba = if let Some(path) = self.real_paths.get(&key).cloned() {
+            match png::decode_image(&path, 256, 256) {
+                Ok((src_w, src_h, src_rgba)) => {
+                    let mut out = resize_rgba(&src_rgba, src_w, src_h, size, size);
+                    if rounded {
+                        art::round_corners(&mut out, size);
+                    }
+                    Arc::new(out)
+                }
+                Err(_) => Arc::new(generate_cover(key >> 8, size, rounded)),
+            }
+        } else {
+            Arc::new(generate_cover(key >> 8, size, rounded))
+        };
         self.images.insert(entry_key, rgba.clone());
         rgba
     }
@@ -64,6 +85,30 @@ impl CoverCache {
         self.accents.insert(key, accent);
         accent
     }
+}
+
+fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: usize, dst_h: usize) -> Vec<u8> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return vec![0u8; dst_w * dst_h * 4];
+    }
+    if src_w as usize == dst_w && src_h as usize == dst_h && src.len() >= dst_w * dst_h * 4 {
+        return src[..dst_w * dst_h * 4].to_vec();
+    }
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    for dy in 0..dst_h {
+        let sy = (dy * sh / dst_h).min(sh - 1);
+        for dx in 0..dst_w {
+            let sx = (dx * sw / dst_w).min(sw - 1);
+            let si = (sy * sw + sx) * 4;
+            let di = (dy * dst_w + dx) * 4;
+            if si + 4 <= src.len() {
+                out[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+    }
+    out
 }
 
 fn generate_cover(seed: u64, size: usize, rounded: bool) -> Vec<u8> {

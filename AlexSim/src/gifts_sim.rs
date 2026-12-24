@@ -686,10 +686,6 @@ impl GiftsSim {
     /// Returns `(newly_unlocked, first_unseen_id, effective_time_valid)`.
     pub fn evaluate_unlocks(&mut self) -> (usize, Option<String>, bool) {
         let (time_ok, _) = self.effective_time_valid();
-        if !time_ok {
-            self.bump_rev();
-            return (0, None, false);
-        }
         let posix_tz = iana_to_posix_tz(&self.timezone).to_owned();
         let now_epoch = parse_iso8601_epoch(&self.clock_datetime, &posix_tz)
             .unwrap_or(MIN_VALID_EPOCH);
@@ -698,7 +694,12 @@ impl GiftsSim {
         let mut newly_unlocked = 0usize;
         for d in &self.drops {
             let m = &d.manifest;
-            if !is_due(m, now_epoch, &posix_tz, ms_opt) {
+            let due_by_date = time_ok
+                && !m.unlock_at.trim().is_empty()
+                && parse_iso8601_epoch(&m.unlock_at, &posix_tz).is_ok_and(|t| now_epoch >= t);
+            let ms_id = m.milestone_id();
+            let due_by_ms = ms_opt.is_some_and(|ms| !ms_id.is_empty() && ms_id == ms);
+            if !due_by_date && !due_by_ms {
                 continue;
             }
             let prev = self.states.get(&m.drop_id).cloned().unwrap_or_default();
@@ -722,7 +723,7 @@ impl GiftsSim {
         }
         self.bump_rev();
         let first_unseen = self.unlocked_drops().into_iter().find(|d| !d.seen).map(|d| d.drop_id);
-        (newly_unlocked, first_unseen, true)
+        (newly_unlocked, first_unseen, time_ok)
     }
 
     pub fn force_unlock(&mut self, drop_id: &str, seen: bool) -> Result<(), String> {
@@ -1014,10 +1015,33 @@ impl GiftsSim {
                 playlists.push(Playlist {
                     path: PathBuf::from(&st.playlist_path),
                     name: pl_name,
-                    entries,
+                    entries: entries.clone(),
                     stamp: (1, 1),
                     ..Default::default()
                 });
+                for extra in &m.extra_playlists {
+                    let trimmed = extra.name.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let extra_entries: Vec<PlaylistEntry> = extra
+                        .track_indices
+                        .iter()
+                        .filter_map(|&idx| entries.get(idx).cloned())
+                        .collect();
+                    if extra_entries.is_empty() {
+                        continue;
+                    }
+                    let extra_path = PathBuf::from("/media/sd/Gift/Playlists")
+                        .join(format!("{}.m3u8", sanitize_filename(trimmed)));
+                    playlists.push(Playlist {
+                        path: extra_path,
+                        name: trimmed.to_owned(),
+                        entries: extra_entries,
+                        stamp: (1, 1),
+                        ..Default::default()
+                    });
+                }
             }
         }
         (playlists, tracks)
@@ -1274,15 +1298,15 @@ impl GiftsSim {
             let ms_id = m.milestone_id();
             let due_by_date = target_epoch.is_some_and(|t| clock_epoch >= t);
             let due_by_ms = ms_opt.is_some_and(|ms| !ms_id.is_empty() && ms_id == ms);
-            let due_now = eff_time_valid && (due_by_date || due_by_ms);
-            let eval_reason = if !eff_time_valid {
+            let due_now = (eff_time_valid && due_by_date) || due_by_ms;
+            let eval_reason = if due_by_ms {
+                "milestone_match"
+            } else if !eff_time_valid {
                 "time_invalid"
             } else if !m.unlock_at.trim().is_empty() && target_epoch.is_none() {
                 "invalid_date"
             } else if due_by_date {
                 "date_due"
-            } else if due_by_ms {
-                "milestone_match"
             } else {
                 "future_locked"
             }
