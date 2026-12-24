@@ -62,8 +62,8 @@ struct BundleTrackDto {
     duration_ms: u64,
     codec: String,
     sample_rate: u32,
-    channels: u16,
-    bitrate: u32,
+    channels: u32,
+    bitrate: u64,
     #[serde(default)]
     artwork: bool,
     #[serde(default)]
